@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -50,6 +51,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var bluetoothAdapter: BluetoothAdapter
     private lateinit var deviceList: ListView
+    private lateinit var selectionLayout: LinearLayout
     private lateinit var redBall: View
     private var greenBall: View? = null
     private lateinit var mainLayout: ConstraintLayout
@@ -80,26 +82,62 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var remotePongScore = 0
     private var pongScoreView: TextView? = null
 
-    // Kart Game State
-    private var kartView: KartView? = null
-    private var player1X = 0f
-    private var player2X = 0f
-    private var player1Steer = 0f
-    private var player2Steer = 0f
-    private var trackPos = 0f
-    private var trackCurve = 0f
+    // Chess Game State
+    private var chessView: ChessView? = null
+    private var playerColor: String = "WHITE" // Default
+    private var chessBoard = Array(8) { arrayOfNulls<String>(8) }
+    private var currentTurnColor: String = "WHITE"
+    private var selectedRow: Int = -1
+    private var selectedCol: Int = -1
+    private var chessStatusTextView: TextView? = null
+    private val whiteCaptured = mutableListOf<String>()
+    private val blackCaptured = mutableListOf<String>()
+    private var isChessGameOver = false
+    private var serverWasWhiteLastTime = false
+    private var chessDifficulty = 1 // 0: Facile, 1: Medio, 2: Difficile
+
+    // Special moves state
+    private var whiteKingMoved = false
+    private var whiteRookA1Moved = false
+    private var whiteRookH1Moved = false
+    private var blackKingMoved = false
+    private var blackRookA8Moved = false
+    private var blackRookH8Moved = false
+    private var enPassantSquare: Pair<Int, Int>? = null
+
+    // Drag & Animation state
+    private var isDragging = false
+    private var dragX = 0f
+    private var dragY = 0f
+    private var animatingPiece: String? = null
+    private var animStartRow = -1
+    private var animStartCol = -1
+    private var animEndRow = -1
+    private var animEndCol = -1
+    private var animProgress = 1f 
+    
+    private var animatingCapturedPiece: String? = null
+    private var animCapturedStartX = 0f
+    private var animCapturedStartY = 0f
+    private var animCapturedTargetX = 0f
+    private var animCapturedTargetY = 0f
+    private var animCapturedProgress = 1f
+
+    private val animDuration = 600L 
+    private val slowAnimDuration = 1500L
+    private var animStartTime = 0L
+    private var capturedAnimStartTime = 0L
 
     private lateinit var sensorManager: SensorManager
     private var gyroscope: Sensor? = null
 
     private var assignedSide: String? = null 
-    private var statusRoleTextView: TextView? = null
-    private var isScreenOff = false
     private var lastPaddleUpdate = 0L
     private var smoothedRotationX = 0f
     private val filterAlpha = 0.3f
 
     private var isServer = false
+    private var isSinglePlayer = false
 
     private enum class Direction { UP, DOWN, LEFT, RIGHT }
     private var localDirection = Direction.RIGHT
@@ -129,6 +167,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         bottomBar = findViewById(R.id.bottomBar)
         deviceList = findViewById(R.id.deviceList)
         redBall = findViewById(R.id.redBall)
+        
+        setupSelectionUI()
+
         findViewById<Button>(R.id.btnExit).setOnClickListener {
             finishAndRemoveTask()
             exitProcess(0)
@@ -151,7 +192,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             true
         }
 
-        bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null) {
+            Toast.makeText(this, "Bluetooth non supportato su questo dispositivo", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        bluetoothAdapter = adapter
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -165,6 +212,58 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
         requestPermissionLauncher.launch(permissions.toTypedArray())
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                Toast.makeText(this@MainActivity, "Usa il tasto ESCI per chiudere l'app", Toast.LENGTH_SHORT).show()
+            }
+        })
+    }
+
+    private fun setupSelectionUI() {
+        selectionLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(Color.WHITE)
+        }
+
+        val btnSingle = Button(this).apply {
+            text = "Giocatore Singolo"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 20, 0, 20) }
+            setOnClickListener {
+                isSinglePlayer = true
+                isServer = true // In single player agisce come server per la logica
+                playerColor = "WHITE"
+                mainLayout.removeView(selectionLayout)
+                deviceList.visibility = View.GONE
+                updateUIForRole()
+            }
+        }
+
+        val btnMulti = Button(this).apply {
+            text = "2 Giocatori (Bluetooth)"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnClickListener {
+                isSinglePlayer = false
+                mainLayout.removeView(selectionLayout)
+                deviceList.visibility = View.VISIBLE
+                val permissions = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    permissions.add(Manifest.permission.BLUETOOTH_SCAN)
+                    permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    permissions.add(Manifest.permission.BLUETOOTH)
+                    permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+                requestPermissionLauncher.launch(permissions.toTypedArray())
+            }
+        }
+
+        selectionLayout.addView(btnSingle)
+        selectionLayout.addView(btnMulti)
+        mainLayout.addView(selectionLayout)
+        deviceList.visibility = View.GONE
     }
 
     private fun setupGameButtons() {
@@ -173,19 +272,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             R.id.btnGame2 to "Snake",
             R.id.btnGame3 to "Navi",
             R.id.btnGame4 to "Pong",
-            R.id.btnGame5 to "Kart"
+            R.id.btnGame5 to "Scacchi"
         )
 
         gameButtons.forEach { (id, name) ->
             findViewById<Button>(id).setOnClickListener {
-                broadcast("START_GAME:$name;")
-                if (isServer) {
-                    when (name) { 
+                if (isSinglePlayer) {
+                    when (name) {
                         "Pallina" -> startRedBallGame()
                         "Snake" -> startSnakeGame()
                         "Pong" -> startPongGame()
-                        "Kart" -> startKartGame()
+                        "Scacchi" -> startChessGame()
                     }
+                } else {
+                    broadcast("GAME_REQ:$name;")
+                    Toast.makeText(this, "Richiesta inviata a l'altro giocatore...", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -194,43 +295,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updateUIForRole() {
         runOnUiThread {
             val gameButtonIds = listOf(R.id.btnGame1, R.id.btnGame2, R.id.btnGame3, R.id.btnGame4, R.id.btnGame5)
-            if (!isServer && assignedSide != null) {
-                gameButtonIds.forEach { id -> findViewById<Button>(id).visibility = View.GONE }
-                if (statusRoleTextView == null) {
-                    statusRoleTextView = TextView(this).apply {
-                        setTextColor(Color.GRAY); setPadding(30, 0, 30, 0); gravity = Gravity.CENTER_VERTICAL; textSize = 14f
-                    }
-                    findViewById<LinearLayout>(R.id.buttonContainer).addView(statusRoleTextView, 1)
-                }
-                statusRoleTextView?.text = "Connesso come controller $assignedSide"
-                statusRoleTextView?.visibility = View.VISIBLE
-            } else if (isServer) {
-                gameButtonIds.forEach { id -> findViewById<Button>(id).visibility = View.VISIBLE }
-                statusRoleTextView?.visibility = View.GONE
-            }
+            gameButtonIds.forEach { id -> findViewById<Button>(id).visibility = View.VISIBLE }
         }
     }
 
-    private fun setScreenOffMode(off: Boolean) {
-        if (isServer || assignedSide == null) return
-        isScreenOff = off
-        runOnUiThread {
-            val params = window.attributes
-            if (off) {
-                params.screenBrightness = 0.01f
-                mainLayout.setBackgroundColor(Color.BLACK)
-                bottomBar.visibility = View.GONE
-            } else {
-                params.screenBrightness = -1f 
-                if (currentGame == null) mainLayout.setBackgroundColor(Color.WHITE)
-                bottomBar.visibility = View.VISIBLE
-            }
-            window.attributes = params
-        }
-    }
 
     @SuppressLint("MissingPermission")
     private fun setupBluetooth() {
+        if (isSinglePlayer) return
         val pairedDevices: Set<BluetoothDevice>? = bluetoothAdapter.bondedDevices
         val deviceNames = mutableListOf<String>()
         val devices = mutableListOf<BluetoothDevice>()
@@ -246,14 +318,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun connectToDevice(device: BluetoothDevice) { ConnectThread(device).start() }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == 186 && isServer) {
-            bottomBar.visibility = if (bottomBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            mainLayout.post {
-                screenWidth = mainLayout.width
-                screenHeight = mainLayout.height
-            }
-            return true
-        }
         if (currentGame == "Snake") {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> { if (localDirection != Direction.DOWN) localDirection = Direction.UP; return true }
@@ -277,23 +341,390 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun handleTouch(event: MotionEvent) {
-        if (!isServer && assignedSide != null && isScreenOff) {
-            if (event.action == MotionEvent.ACTION_DOWN) setScreenOffMode(false)
-            return
-        }
-        if (currentGame == null) {
+        if (currentGame == null || currentGame == "Pallina") {
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
                 val myColor = if (isServer) Color.RED else Color.BLUE
                 createDot(event.x, event.y, myColor)
                 broadcast("DRAW:${event.x / screenWidth},${event.y / screenHeight};")
             }
-        } else if (currentGame == "Pallina") {
-            val xRatio = event.x / screenWidth; val yRatio = event.y / screenHeight
-            when (event.action) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> broadcast("MOVE:$xRatio,$yRatio;")
-                MotionEvent.ACTION_UP -> broadcast("UP;")
+        } else if (currentGame == "Scacchi") {
+            handleChessTouch(event)
+        }
+    }
+
+    private fun handleChessTouch(event: MotionEvent) {
+        if (isChessGameOver || playerColor != currentTurnColor || animProgress < 1f) return
+
+        val w = chessView?.width?.toFloat() ?: 0f
+        val h = chessView?.height?.toFloat() ?: 0f
+        val boardSize = if (w < h) w else h
+        val cellSize = boardSize / 8
+        val offsetX = (w - boardSize) / 2
+        val offsetY = (h - boardSize) / 2
+
+        val col = ((event.x - offsetX) / cellSize).toInt()
+        val row = ((event.y - offsetY) / cellSize).toInt()
+
+        val actualRow = if (playerColor == "BLACK") 7 - row else row
+        val actualCol = if (playerColor == "BLACK") 7 - col else col
+
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                if (col in 0..7 && row in 0..7) {
+                    val piece = chessBoard[actualRow][actualCol]
+                    if (piece != null && piece.startsWith(if (playerColor == "WHITE") "W" else "B")) {
+                        selectedRow = actualRow
+                        selectedCol = actualCol
+                        isDragging = true
+                        dragX = event.x
+                        dragY = event.y
+                        chessView?.invalidate()
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDragging) {
+                    dragX = event.x
+                    dragY = event.y
+                    chessView?.invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (isDragging) {
+                    isDragging = false
+                    if (col in 0..7 && row in 0..7 && (actualRow != selectedRow || actualCol != selectedCol)) {
+                        if (isValidChessMove(selectedRow, selectedCol, actualRow, actualCol)) {
+                            broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$actualRow,$actualCol;")
+                            moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = false)
+                        }
+                    }
+                    selectedRow = -1
+                    selectedRow = -1
+                    selectedCol = -1
+                    chessView?.invalidate()
+                }
             }
         }
+    }
+
+    private fun updateChessStatus() {
+        runOnUiThread {
+            val isCheck = isKingInCheck(currentTurnColor, chessBoard)
+            val isMate = isCheckmate(currentTurnColor)
+            if (isMate) isChessGameOver = true
+            
+            val status = if (isMate) {
+                "SCACCO MATTO! Vince il ${if (currentTurnColor == "WHITE") "Nero" else "Bianco"}"
+            } else if (isCheck) {
+                "SCACCO! Tocca al ${if (currentTurnColor == "WHITE") "Bianco" else "Nero"}"
+            } else if (playerColor == currentTurnColor) {
+                "Tocca a te"
+            } else {
+                ""
+            }
+            chessStatusTextView?.text = status
+            chessStatusTextView?.setTextColor(if (isMate || isCheck) Color.RED else Color.BLACK)
+            if (isMate || isCheck) {
+                chessStatusTextView?.textSize = 28f
+                chessStatusTextView?.setTypeface(null, android.graphics.Typeface.BOLD)
+            } else {
+                chessStatusTextView?.textSize = 20f
+                chessStatusTextView?.setTypeface(null, android.graphics.Typeface.NORMAL)
+            }
+        }
+    }
+
+    private fun isKingInCheck(color: String, board: Array<Array<String?>>): Boolean {
+        var kingR = -1; var kingC = -1
+        val kingName = if (color == "WHITE") "W_KING" else "B_KING"
+        for (r in 0..7) for (c in 0..7) if (board[r][c] == kingName) { kingR = r; kingC = c }
+        if (kingR == -1) return false
+        
+        val opponentColor = if (color == "WHITE") "BLACK" else "WHITE"
+        return isSquareUnderAttack(kingR, kingC, opponentColor, board)
+    }
+
+    private fun isSquareUnderAttack(row: Int, col: Int, attackerColor: String, board: Array<Array<String?>>): Boolean {
+        val attackerPrefix = if (attackerColor == "WHITE") "W" else "B"
+        for (r in 0..7) for (c in 0..7) {
+            val piece = board[r][c]
+            if (piece != null && piece.startsWith(attackerPrefix)) {
+                if (piece.endsWith("PAWN")) {
+                    val dir = if (piece.startsWith("W")) -1 else 1
+                    if (abs(col - c) == 1 && row - r == dir) return true
+                } else if (piece.endsWith("KING")) {
+                    if (abs(row - r) <= 1 && abs(col - c) <= 1) return true
+                } else {
+                    if (isValidBasicMove(r, c, row, col, board, ignoreCheck = true)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun isCheckmate(color: String): Boolean {
+        if (!isKingInCheck(color, chessBoard)) return false
+        for (r in 0..7) for (c in 0..7) {
+            val piece = chessBoard[r][c]
+            if (piece != null && piece.startsWith(if (color == "WHITE") "W" else "B")) {
+                for (tr in 0..7) for (tc in 0..7) {
+                    if (isValidChessMove(r, c, tr, tc)) return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun isValidChessMove(fromR: Int, fromC: Int, toR: Int, toC: Int): Boolean {
+        if (!isValidBasicMove(fromR, fromC, toR, toC, chessBoard)) return false
+        
+        val piece = chessBoard[fromR][fromC] ?: return false
+        val target = chessBoard[toR][toC]
+        val color = if (piece.startsWith("W")) "WHITE" else "BLACK"
+        
+        var epCaptured: String? = null
+        var epR = -1
+        if (piece.endsWith("PAWN") && target == null && fromC != toC) {
+            epR = if (piece.startsWith("W")) 3 else 4
+            epCaptured = chessBoard[epR][toC]
+            chessBoard[epR][toC] = null
+        }
+
+        chessBoard[toR][toC] = piece; chessBoard[fromR][fromC] = null
+        val inCheck = isKingInCheck(color, chessBoard)
+        
+        chessBoard[fromR][fromC] = piece; chessBoard[toR][toC] = target
+        if (epCaptured != null) chessBoard[epR][toC] = epCaptured
+        
+        return !inCheck
+    }
+
+    private fun isValidBasicMove(fromR: Int, fromC: Int, toR: Int, toC: Int, board: Array<Array<String?>>, ignoreCheck: Boolean = false): Boolean {
+        val piece = board[fromR][fromC] ?: return false
+        val targetPiece = board[toR][toC]
+        if (targetPiece != null && targetPiece.startsWith(piece.take(1))) return false
+
+        val dr = toR - fromR; val dc = toC - fromC
+        val absDr = abs(dr); val absDc = abs(dc)
+
+        return when (piece.substring(2)) {
+            "PAWN" -> {
+                val dir = if (piece.startsWith("W")) -1 else 1
+                if (dc == 0) {
+                    if (dr == dir && targetPiece == null) true
+                    else if (dr == 2 * dir && fromR == (if (dir == -1) 6 else 1) && targetPiece == null && board[fromR + dir][fromC] == null) true
+                    else false
+                } else if (absDc == 1 && dr == dir) {
+                    if (targetPiece != null) true
+                    else enPassantSquare?.let { it.first == toR && it.second == toC } ?: false
+                } else false
+            }
+            "ROOK" -> (dr == 0 || dc == 0) && isPathClear(fromR, fromC, toR, toC, board)
+            "KNIGHT" -> (absDr == 2 && absDc == 1) || (absDr == 1 && absDc == 2)
+            "BISHOP" -> absDr == absDc && isPathClear(fromR, fromC, toR, toC, board)
+            "QUEEN" -> (dr == 0 || dc == 0 || absDr == absDc) && isPathClear(fromR, fromC, toR, toC, board)
+            "KING" -> {
+                if (absDr <= 1 && absDc <= 1) true
+                else if (!ignoreCheck && dr == 0 && absDc == 2) {
+                    val color = if (piece.startsWith("W")) "WHITE" else "BLACK"
+                    val opponentColor = if (color == "WHITE") "BLACK" else "WHITE"
+                    if (isKingInCheck(color, board)) return false
+                    if (dc == 2) {
+                        val rookMoved = if (color == "WHITE") whiteRookH1Moved else blackRookH8Moved
+                        val kingMoved = if (color == "WHITE") whiteKingMoved else blackKingMoved
+                        !kingMoved && !rookMoved && isPathClear(fromR, fromC, fromR, 7, board) &&
+                        !isSquareUnderAttack(fromR, fromC + 1, opponentColor, board)
+                    } else {
+                        val rookMoved = if (color == "WHITE") whiteRookA1Moved else blackRookA8Moved
+                        val kingMoved = if (color == "WHITE") whiteKingMoved else blackKingMoved
+                        !kingMoved && !rookMoved && isPathClear(fromR, fromC, fromR, 0, board) &&
+                        !isSquareUnderAttack(fromR, fromC - 1, opponentColor, board)
+                    }
+                } else false
+            }
+            else -> false
+        }
+    }
+
+    private fun isPathClear(fromR: Int, fromC: Int, toR: Int, toC: Int, board: Array<Array<String?>>): Boolean {
+        val stepR = if (toR > fromR) 1 else if (toR < fromR) -1 else 0
+        val stepC = if (toC > fromC) 1 else if (toC < fromC) -1 else 0
+        var r = fromR + stepR; var c = fromC + stepC
+        while (r != toR || c != toC) {
+            if (board[r][c] != null) return false
+            r += stepR; c += stepC
+        }
+        return true
+    }
+
+    private fun moveChessPiece(fromR: Int, fromC: Int, toR: Int, toC: Int, animate: Boolean) {
+        val piece = chessBoard[fromR][fromC] ?: return
+        val target = chessBoard[toR][toC] ?: (if (piece.endsWith("PAWN") && Pair(toR, toC) == enPassantSquare) chessBoard[if (piece.startsWith("W")) 3 else 4][toC] else null)
+
+        if (target != null) {
+            animatingCapturedPiece = target
+            val w = chessView?.width?.toFloat() ?: 0f; val h = chessView?.height?.toFloat() ?: 0f
+            val bSize = if (w < h) w else h; val cSize = bSize / 8
+            val offX = (w - bSize) / 2; val offY = (h - bSize) / 2
+            
+            val tRow = if (piece.endsWith("PAWN") && Pair(toR, toC) == enPassantSquare) (if (piece.startsWith("W")) 3 else 4) else toR
+            
+            animCapturedStartX = (if (playerColor == "BLACK") 7 - toC else toC) * cSize + offX
+            animCapturedStartY = (if (playerColor == "BLACK") 7 - tRow else tRow) * cSize + offY
+            
+            val capList = if (target.startsWith("W")) whiteCaptured else blackCaptured
+            val capSize = cSize * 0.6f
+            animCapturedTargetX = offX + (capList.size % 8) * capSize
+            animCapturedTargetY = offY + bSize + 50f + (if (target.startsWith("W")) 0 else 1) * capSize * 2.5f + (capList.size / 8) * capSize
+            
+            animCapturedProgress = 0f
+            capturedAnimStartTime = System.currentTimeMillis()
+            
+            if (piece.endsWith("PAWN") && Pair(toR, toC) == enPassantSquare) chessBoard[tRow][toC] = null
+            else chessBoard[toR][toC] = null
+        }
+
+        if (animate) {
+            animatingPiece = piece; animStartRow = fromR; animStartCol = fromC; animEndRow = toR; animEndCol = toC
+            animStartTime = System.currentTimeMillis(); animProgress = 0f; chessBoard[fromR][fromC] = null
+            
+            val animator = Handler(Looper.getMainLooper())
+            animator.post(object : Runnable {
+                override fun run() {
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - animStartTime
+                    animProgress = (elapsed.toFloat() / animDuration).coerceAtMost(1f)
+                    
+                    val capPiece = animatingCapturedPiece
+                    if (capPiece != null) {
+                        val capElapsed = now - capturedAnimStartTime
+                        animCapturedProgress = (capElapsed.toFloat() / slowAnimDuration).coerceAtMost(1f)
+                        if (animCapturedProgress >= 1f) {
+                            if (capPiece.startsWith("W")) whiteCaptured.add(capPiece)
+                            else blackCaptured.add(capPiece)
+                            animatingCapturedPiece = null
+                        }
+                    }
+                    
+                    chessView?.invalidate()
+                    if (animProgress < 1f || (animatingCapturedPiece != null && animCapturedProgress < 1f)) {
+                        animator.postDelayed(this, 16)
+                    }
+                    if (animProgress >= 1f && animatingPiece != null) {
+                        finalizeMove(animatingPiece!!, animStartRow, animStartCol, animEndRow, animEndCol)
+                        animatingPiece = null
+                    }
+                }
+            })
+        } else {
+            chessBoard[fromR][fromC] = null
+            finalizeMove(piece, fromR, fromC, toR, toC)
+            
+            if (animatingCapturedPiece != null) {
+                val animator = Handler(Looper.getMainLooper())
+                animator.post(object : Runnable {
+                    override fun run() {
+                        val now = System.currentTimeMillis()
+                        val capElapsed = now - capturedAnimStartTime
+                        val capPiece = animatingCapturedPiece
+                        if (capPiece == null) return
+                        
+                        animCapturedProgress = (capElapsed.toFloat() / slowAnimDuration).coerceAtMost(1f)
+                        if (animCapturedProgress >= 1f) {
+                            if (capPiece.startsWith("W")) whiteCaptured.add(capPiece)
+                            else blackCaptured.add(capPiece)
+                            animatingCapturedPiece = null
+                        }
+                        chessView?.invalidate()
+                        if (animatingCapturedPiece != null) animator.postDelayed(this, 16)
+                    }
+                })
+            }
+        }
+    }
+
+    private fun finalizeMove(piece: String, fromR: Int, fromC: Int, toR: Int, toC: Int) {
+        if (piece.endsWith("KING") && abs(toC - fromC) == 2) {
+            val rRow = if (piece.startsWith("W")) 7 else 0
+            if (toC == 6) { chessBoard[rRow][5] = chessBoard[rRow][7]; chessBoard[rRow][7] = null }
+            else { chessBoard[rRow][3] = chessBoard[rRow][0]; chessBoard[rRow][0] = null }
+        }
+
+        chessBoard[toR][toC] = piece
+        enPassantSquare = if (piece.endsWith("PAWN") && abs(toR - fromR) == 2) Pair((fromR + toR) / 2, fromC) else null
+        
+        if (piece == "W_KING") whiteKingMoved = true
+        else if (piece == "B_KING") blackKingMoved = true
+        else if (piece == "W_ROOK") { if (fromC == 0) whiteRookA1Moved = true else if (fromC == 7) whiteRookH1Moved = true }
+        else if (piece == "B_ROOK") { if (fromC == 0) blackRookA8Moved = true else if (fromC == 7) blackRookH8Moved = true }
+
+        currentTurnColor = if (currentTurnColor == "WHITE") "BLACK" else "WHITE"
+        updateChessStatus(); chessView?.invalidate()
+
+        if (isSinglePlayer && currentTurnColor == "BLACK" && !isChessGameOver) {
+            makeAiMove()
+        }
+    }
+
+    private fun makeAiMove() {
+        val moves = mutableListOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
+        
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val p = chessBoard[r][c]
+                if (p != null && p.startsWith("B")) {
+                    for (tr in 0..7) {
+                        for (tc in 0..7) {
+                            if (isValidChessMove(r, c, tr, tc)) {
+                                moves.add(Pair(Pair(r, c), Pair(tr, tc)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (moves.isEmpty()) return
+
+        val finalMove = when (chessDifficulty) {
+            0 -> moves.random() // Facile: mossa completamente casuale
+            else -> {
+                // Medio e Difficile: valutazione basata sul punteggio
+                val scoredMoves = moves.map { move ->
+                    val from = move.first; val to = move.second
+                    var score = 0
+                    val target = chessBoard[to.first][to.second]
+                    if (target != null) {
+                        score += when (target.substring(2)) {
+                            "PAWN" -> 10; "KNIGHT" -> 30; "BISHOP" -> 30; "ROOK" -> 50; "QUEEN" -> 90; "KING" -> 900; else -> 0
+                        }
+                    }
+                    
+                    if (chessDifficulty == 2) {
+                        // Difficile: incentivi extra
+                        score += to.first // Incentivo ad avanzare
+                        // Se la mossa mette in scacco, aggiungi punti
+                        val tempPiece = chessBoard[from.first][from.second]
+                        val originalTarget = chessBoard[to.first][to.second]
+                        chessBoard[to.first][to.second] = tempPiece
+                        chessBoard[from.first][from.second] = null
+                        if (isKingInCheck("WHITE", chessBoard)) score += 15
+                        chessBoard[from.first][from.second] = tempPiece
+                        chessBoard[to.first][to.second] = originalTarget
+                    }
+                    move to score
+                }
+                val maxScore = scoredMoves.maxOf { it.second }
+                val bestMoves = scoredMoves.filter { it.second == maxScore }.map { it.first }
+                bestMoves.random()
+            }
+        }
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (currentGame == "Scacchi" && isSinglePlayer && currentTurnColor == "BLACK") {
+                moveChessPiece(finalMove.first.first, finalMove.first.second, finalMove.second.first, finalMove.second.second, animate = true)
+            }
+        }, 1000)
     }
 
     private fun createDot(x: Float, y: Float, color: Int) {
@@ -349,22 +780,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         remotePaddle?.let { mainLayout.removeView(it) }; remotePaddle = null
         ball?.let { mainLayout.removeView(it) }; ball = null
         pongScoreView?.let { mainLayout.removeView(it) }; pongScoreView = null
-        kartView?.let { mainLayout.removeView(it) }; kartView = null
+        chessView?.let { mainLayout.removeView(it) }; chessView = null
+        chessStatusTextView?.let { mainLayout.removeView(it) }; chessStatusTextView = null
         redBall.visibility = View.GONE
-        sensorManager.unregisterListener(this); setScreenOffMode(false)
-        if (isServer) {
-            bottomBar.visibility = View.VISIBLE
-            mainLayout.post {
-                screenWidth = mainLayout.width
-                screenHeight = mainLayout.height
-            }
+        sensorManager.unregisterListener(this)
+        bottomBar.visibility = View.VISIBLE
+        mainLayout.post {
+            screenWidth = mainLayout.width
+            screenHeight = mainLayout.height
         }
     }
 
     private fun startSnakeGame() {
         runOnUiThread {
             stopGameLoop(); currentGame = "Snake"; clearAllGameViews()
-            if (isServer) bottomBar.visibility = View.GONE
             mainLayout.post {
                 screenWidth = mainLayout.width
                 screenHeight = mainLayout.height
@@ -378,7 +807,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 for (i in 0 until snakeLength) { val circle = createSnakeCircle(Color.BLUE); remoteSnake.add(circle); mainLayout.addView(circle) }
                 remoteSnake[0].x = if (isServer) centerX + 200f else centerX - 200f
                 remoteSnake[0].y = centerY
-                startGameLoop(); if (!isServer) setScreenOffMode(true)
+                startGameLoop()
             }
         }
     }
@@ -394,20 +823,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun startPongGame() {
         runOnUiThread {
             stopGameLoop(); currentGame = "Pong"; clearAllGameViews()
-            if (isServer) bottomBar.visibility = View.GONE
             mainLayout.post {
                 screenWidth = mainLayout.width
                 screenHeight = mainLayout.height
                 mainLayout.setBackgroundColor(Color.BLACK) 
-                if (isServer) {
-                    localPongScore = 0; remotePongScore = 0
-                    pongScoreView = TextView(this).apply {
-                        setTextColor(Color.WHITE); textSize = 40f; gravity = Gravity.CENTER_HORIZONTAL
-                        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        text = "0 - 0"; y = 50f
-                    }
-                    mainLayout.addView(pongScoreView)
+                localPongScore = 0; remotePongScore = 0
+                pongScoreView = TextView(this).apply {
+                    setTextColor(Color.WHITE); textSize = 40f; gravity = Gravity.CENTER_HORIZONTAL
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    text = "0 - 0"; y = 50f
                 }
+                mainLayout.addView(pongScoreView)
                 ballSpeedX = 15f; ballSpeedY = 15f
                 localPaddle = View(this).apply {
                     layoutParams = ViewGroup.LayoutParams(paddleWidth, paddleHeight)
@@ -416,7 +842,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         cornerRadius = 20f
                     }
                     x = 50f; y = (screenHeight / 2f) - (paddleHeight / 2f)
-                    visibility = if (isServer) View.VISIBLE else View.GONE
+                    visibility = View.VISIBLE
                 }
                 mainLayout.addView(localPaddle)
                 remotePaddle = View(this).apply {
@@ -426,51 +852,94 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         cornerRadius = 20f
                     }
                     x = screenWidth - 50f - paddleWidth; y = (screenHeight / 2f) - (paddleHeight / 2f)
-                    visibility = if (isServer) View.VISIBLE else View.GONE
+                    visibility = View.VISIBLE
                 }
                 mainLayout.addView(remotePaddle)
                 ball = View(this).apply {
                     val size = 40; layoutParams = ViewGroup.LayoutParams(size, size)
                     background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
                     x = screenWidth / 2f; y = screenHeight / 2f
-                    visibility = if (isServer) View.VISIBLE else View.GONE
+                    visibility = View.VISIBLE
                 }
                 mainLayout.addView(ball)
                 gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-                startGameLoop(); if (!isServer) setScreenOffMode(true)
+                startGameLoop()
             }
         }
     }
 
-    private fun startKartGame() {
+    private fun startChessGame() {
+        if (isSinglePlayer) {
+            showDifficultyDialog()
+        } else {
+            proceedWithStartChessGame()
+        }
+    }
+
+    private fun showDifficultyDialog() {
+        val levels = arrayOf("Facile", "Medio", "Difficile")
+        AlertDialog.Builder(this)
+            .setTitle("Seleziona Difficoltà")
+            .setItems(levels) { _, which ->
+                chessDifficulty = which
+                proceedWithStartChessGame()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun proceedWithStartChessGame() {
         runOnUiThread {
-            stopGameLoop(); currentGame = "Kart"; clearAllGameViews()
-            if (isServer) bottomBar.visibility = View.GONE
+            stopGameLoop(); currentGame = "Scacchi"; clearAllGameViews()
+            initChessBoard()
+            currentTurnColor = "WHITE"
+            whiteCaptured.clear(); blackCaptured.clear()
+            whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
+            blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
+            enPassantSquare = null
+            selectedRow = -1; selectedCol = -1
+            isDragging = false; animProgress = 1f; animCapturedProgress = 1f
+            isChessGameOver = false
+            
             mainLayout.post {
                 screenWidth = mainLayout.width
                 screenHeight = mainLayout.height
-                if (isServer) {
-                    kartView = KartView(this).apply {
-                        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                    }
-                    mainLayout.addView(kartView)
-                    player1X = 0f; player2X = 0f; trackPos = 0f
+                
+                chessStatusTextView = TextView(this).apply {
+                    setTextColor(Color.BLACK); textSize = 20f; gravity = Gravity.CENTER
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 100)
+                    y = 10f
                 }
-                gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-                startGameLoop(); if (!isServer) setScreenOffMode(true)
+                mainLayout.addView(chessStatusTextView)
+                updateChessStatus()
+
+                chessView = ChessView(this).apply {
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+                mainLayout.addView(chessView)
+                startGameLoop()
             }
         }
     }
 
-    private fun updateKartGameServer() {
-        trackPos += 0.5f
-        trackCurve = (sin(trackPos * 0.05f) * 50).toFloat()
-        player1X += (player1Steer * 15f)
-        player2X += (player2Steer * 15f)
-        player1X = player1X.coerceIn(-screenWidth/2f + 100, screenWidth/2f - 100)
-        player2X = player2X.coerceIn(-screenWidth/2f + 100, screenWidth/2f - 100)
-        runOnUiThread { kartView?.invalidate() }
+
+    private fun initChessBoard() {
+        // Clear board
+        for (i in 0..7) for (j in 0..7) chessBoard[i][j] = null
+
+        // Pawns
+        for (i in 0..7) {
+            chessBoard[1][i] = "B_PAWN"
+            chessBoard[6][i] = "W_PAWN"
+        }
+
+        val pieces = arrayOf("ROOK", "KNIGHT", "BISHOP", "QUEEN", "KING", "BISHOP", "KNIGHT", "ROOK")
+        for (i in 0..7) {
+            chessBoard[0][i] = "B_${pieces[i]}"
+            chessBoard[7][i] = "W_${pieces[i]}"
+        }
     }
+
 
     private fun updatePongBallServer() {
         ball?.let { b ->
@@ -519,8 +988,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     updateSnakePosition(localSnake, newX, newY); broadcast("G2_MOVE:${newX / screenWidth},${newY / screenHeight};")
                 } else if (currentGame == "Pong" && isServer) {
                     updatePongBallServer()
-                } else if (currentGame == "Kart" && isServer) {
-                    updateKartGameServer()
                 }
                 if (currentGame != null) gameHandler.postDelayed(this, 30)
             }
@@ -533,34 +1000,44 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun startRedBallGame() {
         runOnUiThread {
             stopGameLoop(); currentGame = "Pallina"; clearAllGameViews()
-            if (isServer) bottomBar.visibility = View.GONE
             mainLayout.post {
                 screenWidth = mainLayout.width
                 screenHeight = mainLayout.height
-                mainLayout.setBackgroundColor(if (isServer) Color.WHITE else Color.BLACK)
-                val size = 200
-                greenBall = View(this).apply {
-                    layoutParams = ViewGroup.LayoutParams(size, size); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.GREEN) }
-                    x = (screenWidth / 2f) - (size / 2f); y = (screenHeight / 2f) - (size / 2f); visibility = if (isServer) View.VISIBLE else View.GONE
-                }
-                mainLayout.addView(greenBall); if (!isServer) setScreenOffMode(true)
+                mainLayout.setBackgroundColor(Color.WHITE)
             }
         }
     }
 
     private fun manageConnectedSocket(socket: BluetoothSocket, accepted: Boolean) {
-        if (accepted) isServer = true
+        if (accepted) {
+            isServer = true
+            assignedSide = "RIGHT"
+        }
         runOnUiThread { deviceList.visibility = View.GONE; Toast.makeText(this, "Connesso!", Toast.LENGTH_SHORT).show(); updateUIForRole() }
         val thread = ConnectedThread(socket)
-        if (isServer) { val side = if (connectedThreads.isEmpty()) "LEFT" else "RIGHT"; thread.assignedSide = side; thread.write("ASSIGN_SIDE:$side;".toByteArray()) }
+        if (isServer) { 
+            val side = if (connectedThreads.isEmpty()) "LEFT" else "RIGHT"
+            thread.assignedSide = side
+            thread.write("ASSIGN_SIDE:$side;".toByteArray()) 
+        }
         connectedThreads.add(thread); thread.start()
     }
 
     private inner class AcceptThread : Thread() {
         @SuppressLint("MissingPermission")
         override fun run() {
-            val mmServerSocket: BluetoothServerSocket? = try { bluetoothAdapter.listenUsingInsecureRfcommWithServiceRecord(NAME, MY_UUID) } catch (e: IOException) { null }
-            while (true) { val socket = try { mmServerSocket?.accept() } catch (e: IOException) { break }; socket?.also { manageConnectedSocket(it, true) } }
+            val mmServerSocket: BluetoothServerSocket? = try { 
+                bluetoothAdapter.listenUsingInsecureRfcommWithServiceRecord(NAME, MY_UUID) 
+            } catch (e: IOException) { null }
+            
+            if (mmServerSocket == null) return
+            
+            while (!isInterrupted) { 
+                val socket = try { 
+                    mmServerSocket.accept() 
+                } catch (e: IOException) { break }
+                socket?.also { manageConnectedSocket(it, true) } 
+            }
         }
     }
 
@@ -574,12 +1051,29 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private inner class ConnectedThread(private val mmSocket: BluetoothSocket) : Thread() {
-        private val mmInStream = mmSocket.inputStream; private val mmOutStream = mmSocket.outputStream
+        private val mmInStream = mmSocket.inputStream
+        private val mmOutStream = mmSocket.outputStream
+        private val writeQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
         var assignedSide: String? = null
+
         override fun run() {
+            val writerThread = Thread {
+                try {
+                    while (!Thread.currentThread().isInterrupted) {
+                        val data = writeQueue.take()
+                        mmOutStream.write(data)
+                    }
+                } catch (e: Exception) { }
+            }
+            writerThread.start()
+
             val buffer = ByteArray(1024); var bytes: Int
             while (true) {
-                bytes = try { mmInStream.read(buffer) } catch (e: IOException) { connectedThreads.remove(this); break }
+                bytes = try { mmInStream.read(buffer) } catch (e: IOException) { 
+                    synchronized(connectedThreads) { connectedThreads.remove(this) }
+                    writerThread.interrupt()
+                    break 
+                }
                 val rawMessage = String(buffer, 0, bytes); val messages = rawMessage.split(";")
                 for (message in messages) {
                     if (message.isEmpty()) continue
@@ -595,23 +1089,71 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         private fun handleMessage(message: String, fromThread: ConnectedThread) {
             runOnUiThread {
                 try {
-                    if (message.startsWith("MOVE:")) { val c = message.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
+                    if (message.startsWith("DRAW:")) {
+                        val c = message.substring(5).split(",")
+                        val otherColor = if (isServer) Color.BLUE else Color.RED
+                        createDot(c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight, otherColor)
+                    } else if (message.startsWith("MOVE:")) { val c = message.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
                     else if (message == "UP") { redBall.visibility = View.GONE }
                     else if (message.startsWith("START_GAME:")) {
-                        val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Pong" -> startPongGame(); "Kart" -> startKartGame() }
+                        val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame() }
+                    } else if (message.startsWith("CHESS_COLOR:")) {
+                        playerColor = message.substring(12)
+                        updateChessStatus()
+                        chessView?.invalidate()
+                    } else if (message.startsWith("CHESS_MOVE:")) {
+                        val c = message.substring(11).split(",")
+                        moveChessPiece(c[0].toInt(), c[1].toInt(), c[2].toInt(), c[3].toInt(), animate = true)
+                    } else if (message.startsWith("GAME_REQ:")) {
+                        val g = message.substring(9)
+                        showGameRequestDialog(g)
                     } else if (message.startsWith("G2_MOVE:")) { val c = message.substring(8).split(","); updateSnakePosition(remoteSnake, c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight) }
                     else if (message == "SNAKE_WIN") { currentGame = null; showGameOverSnake(true) }
-                    else if (message.startsWith("PONG_PADDLE:")) { val y = message.substring(12).toFloat() * screenHeight; if (isServer) { if (fromThread.assignedSide == "LEFT") localPaddle?.y = y else if (fromThread.assignedSide == "RIGHT") remotePaddle?.y = y } }
-                    else if (message.startsWith("KART_STEER:")) { val steer = message.substring(11).toFloat(); if (isServer) { if (fromThread.assignedSide == "LEFT") player1Steer = steer else if (fromThread.assignedSide == "RIGHT") player2Steer = steer } }
+                    else if (message.startsWith("PONG_PADDLE:")) { val y = message.substring(12).toFloat() * screenHeight; if (isServer) { if (fromThread.assignedSide == "LEFT") localPaddle?.y = y else if (fromThread.assignedSide == "RIGHT") remotePaddle?.y = y } else { if (assignedSide == "LEFT") remotePaddle?.y = y else localPaddle?.y = y } }
+                    else if (message.startsWith("PONG_BALL:")) { val c = message.substring(10).split(","); ball?.x = c[0].toFloat() * screenWidth; ball?.y = c[1].toFloat() * screenHeight; ball?.visibility = View.VISIBLE }
+                    else if (message.startsWith("PONG_SCORE:")) { val c = message.substring(11).split(","); localPongScore = c[0].toInt(); remotePongScore = c[1].toInt(); updatePongScoreUI() }
                     else if (message.startsWith("ASSIGN_SIDE:")) { this@MainActivity.assignedSide = message.substring(12); updateUIForRole() }
                 } catch (e: Exception) {}
             }
         }
-        fun write(b: ByteArray) { try { mmOutStream.write(b) } catch (e: IOException) { } }
-        fun cancel() { try { mmSocket.close() } catch (e: IOException) { } }
+        fun write(b: ByteArray) { writeQueue.offer(b) }
+        fun cancel() { try { mmSocket.close(); this.interrupt() } catch (e: IOException) { } }
     }
 
-    private fun broadcast(message: String) { val b = message.toByteArray(); synchronized(connectedThreads) { for (thread in connectedThreads) thread.write(b) } }
+    private fun showGameRequestDialog(gameName: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Nuova Partita")
+            .setMessage("L'altro giocatore vuole giocare a $gameName. Accetti?")
+            .setPositiveButton("Sì") { _, _ ->
+                if (gameName == "Scacchi") {
+                    serverWasWhiteLastTime = !serverWasWhiteLastTime
+                    val serverIsWhite = serverWasWhiteLastTime
+                    if (isServer) {
+                        playerColor = if (serverIsWhite) "WHITE" else "BLACK"
+                        broadcast("CHESS_COLOR:${if (serverIsWhite) "BLACK" else "WHITE"};")
+                    } else {
+                        playerColor = if (serverIsWhite) "BLACK" else "WHITE"
+                        broadcast("CHESS_COLOR:${if (serverIsWhite) "WHITE" else "BLACK"};")
+                    }
+                    Toast.makeText(this, "Giochi con i $playerColor", Toast.LENGTH_SHORT).show()
+                }
+                broadcast("START_GAME:$gameName;")
+                when (gameName) {
+                    "Pallina" -> startRedBallGame()
+                    "Snake" -> startSnakeGame()
+                    "Pong" -> startPongGame()
+                    "Scacchi" -> startChessGame()
+                }
+            }
+            .setNegativeButton("No", null)
+            .show()
+    }
+
+    private fun broadcast(message: String) { 
+        if (isSinglePlayer) return
+        val b = message.toByteArray()
+        synchronized(connectedThreads) { for (thread in connectedThreads) thread.write(b) } 
+    }
 
     private fun showGameOverSnake(won: Boolean, reason: String? = null) {
         runOnUiThread {
@@ -628,8 +1170,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (currentGame == "Pong" && assignedSide != null) {
                     val p = if (assignedSide == "LEFT") localPaddle else remotePaddle
                     p?.let { var ny = it.y + smoothedRotationX * 35f; ny = ny.coerceIn(0f, screenHeight.toFloat() - paddleHeight.toFloat()); it.y = ny; broadcast("PONG_PADDLE:${it.y / screenHeight};") }
-                } else if (currentGame == "Kart" && assignedSide != null) {
-                    broadcast("KART_STEER:$smoothedRotationX;")
                 }
                 lastPaddleUpdate = now
             }
@@ -640,33 +1180,115 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onPause() { super.onPause(); sensorManager.unregisterListener(this) }
     override fun onDestroy() { super.onDestroy(); stopGameLoop(); synchronized(connectedThreads) { for (thread in connectedThreads) thread.cancel() }; sensorManager.unregisterListener(this) }
 
-    inner class KartView(context: Context) : View(context) {
-        private val paint = Paint()
+    inner class ChessView(context: Context) : View(context) {
+        private val paint = Paint().apply {
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+            isFakeBoldText = true
+        }
+        
+        private val colorLight = Color.parseColor("#EBECD0")
+        private val colorDark = Color.parseColor("#779556")
+
+        private val piecesMap = mapOf(
+            "W_KING" to "\u265A\uFE0E", "W_QUEEN" to "\u265B\uFE0E", "W_ROOK" to "\u265C\uFE0E", "W_BISHOP" to "\u265D\uFE0E", "W_KNIGHT" to "\u265E\uFE0E", "W_PAWN" to "\u265F\uFE0E",
+            "B_KING" to "\u265A\uFE0E", "B_QUEEN" to "\u265B\uFE0E", "B_ROOK" to "\u265C\uFE0E", "B_BISHOP" to "\u265D\uFE0E", "B_KNIGHT" to "\u265E\uFE0E", "B_PAWN" to "\u265F\uFE0E"
+        )
+
         override fun onDraw(canvas: Canvas) {
-            if (currentGame != "Kart") return
-            val w = width.toFloat(); val h = height.toFloat()
-            val horizon = h * 0.4f
-            
-            // Cielo
-            paint.color = Color.parseColor("#87CEEB"); canvas.drawRect(0f, 0f, w, horizon, paint)
-            // Prato
-            paint.color = Color.parseColor("#228B22"); canvas.drawRect(0f, horizon, w, h, paint)
-            
-            // Rendering Pista (Pseudo-3D)
-            for (i in 1 until 100) {
-                val z = 100 - i
-                val y = horizon + (h - horizon) * (1f / z)
-                val nextY = horizon + (h - horizon) * (1f / (z - 1))
-                val perspectiveWidth = w * (1f / z) * 15f
-                val centerX = w / 2 + (trackCurve * (100 - z) * 0.1f)
-                
-                paint.color = if ((trackPos + z).toInt() % 10 < 5) Color.DKGRAY else Color.LTGRAY
-                canvas.drawRect(centerX - perspectiveWidth, y, centerX + perspectiveWidth, nextY, paint)
+            if (currentGame != "Scacchi") return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val boardSize = if (w < h) w else h
+            val cellSize = boardSize / 8
+            val offsetX = (w - boardSize) / 2
+            val offsetY = (h - boardSize) / 2
+
+            // Disegna scacchiera
+            for (row in 0 until 8) {
+                for (col in 0 until 8) {
+                    paint.color = if ((row + col) % 2 == 0) colorLight else colorDark
+                    val left = offsetX + col * cellSize
+                    val top = offsetY + row * cellSize
+                    canvas.drawRect(left, top, left + cellSize, top + cellSize, paint)
+                }
             }
+
+            // Disegna pezzi sulla scacchiera
+            for (row in 0 until 8) {
+                for (col in 0 until 8) {
+                    val actualRow = if (playerColor == "BLACK") 7 - row else row
+                    val actualCol = if (playerColor == "BLACK") 7 - col else col
+                    
+                    // Non disegnare il pezzo che stiamo trascinando o animando qui
+                    if (isDragging && actualRow == selectedRow && actualCol == selectedCol) continue
+                    
+                    val piece = chessBoard[actualRow][actualCol]
+                    if (piece != null) {
+                        drawPiece(canvas, piece, offsetX + col * cellSize, offsetY + row * cellSize, cellSize)
+                    }
+                }
+            }
+
+            // Disegna pezzo trascinato
+            if (isDragging) {
+                val piece = chessBoard[selectedRow][selectedCol]
+                if (piece != null) {
+                    drawPiece(canvas, piece, dragX - cellSize / 2, dragY - cellSize / 2, cellSize)
+                }
+            }
+
+            // Disegna pezzo in animazione
+            if (animProgress < 1f && animatingPiece != null) {
+                val startX = (if (playerColor == "BLACK") 7 - animStartCol else animStartCol) * cellSize + offsetX
+                val startY = (if (playerColor == "BLACK") 7 - animStartRow else animStartRow) * cellSize + offsetY
+                val endX = (if (playerColor == "BLACK") 7 - animEndCol else animEndCol) * cellSize + offsetX
+                val endY = (if (playerColor == "BLACK") 7 - animEndRow else animEndRow) * cellSize + offsetY
+                
+                val currentX = startX + (endX - startX) * animProgress
+                val currentY = startY + (endY - startY) * animProgress
+                drawPiece(canvas, animatingPiece!!, currentX, currentY, cellSize)
+            }
+
+            // Disegna pezzo catturato in animazione
+            if (animCapturedProgress < 1f && animatingCapturedPiece != null) {
+                val curX = animCapturedStartX + (animCapturedTargetX - animCapturedStartX) * animCapturedProgress
+                val curY = animCapturedStartY + (animCapturedTargetY - animCapturedStartY) * animCapturedProgress
+                drawPiece(canvas, animatingCapturedPiece!!, curX, curY, cellSize)
+            }
+
+            // Disegna pezzi catturati (sotto la scacchiera)
+            val capturedY = offsetY + boardSize + 50f
+            val capturedSize = cellSize * 0.6f
             
-            // Kart Giocatori
-            paint.color = Color.GREEN; canvas.drawRect(w / 2 - 50 + player1X, h - 250, w / 2 + 50 + player1X, h - 150, paint)
-            paint.color = Color.RED; canvas.drawRect(w / 2 - 50 + player2X, h - 450, w / 2 + 50 + player2X, h - 350, paint)
+            // Bianchi catturati
+            whiteCaptured.forEachIndexed { i, p ->
+                drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, capturedY + (i / 8) * capturedSize, capturedSize)
+            }
+            // Neri catturati
+            val blackCapturedY = capturedY + capturedSize * 2.5f
+            blackCaptured.forEachIndexed { i, p ->
+                drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, blackCapturedY + (i / 8) * capturedSize, capturedSize)
+            }
+        }
+
+        private fun drawPiece(canvas: Canvas, piece: String, x: Float, y: Float, size: Float) {
+            val pieceChar = piecesMap[piece] ?: ""
+            paint.textSize = size * 0.8f
+            val centerX = x + size / 2
+            val centerY = y + size / 2 - (paint.descent() + paint.ascent()) / 2
+            
+            paint.color = if (piece.startsWith("W")) Color.WHITE else Color.BLACK
+            paint.style = Paint.Style.FILL
+            canvas.drawText(pieceChar, centerX, centerY, paint)
+            
+            if (piece.startsWith("W")) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2f
+                paint.color = Color.BLACK
+                canvas.drawText(pieceChar, centerX, centerY, paint)
+                paint.style = Paint.Style.FILL
+            }
         }
     }
 }
