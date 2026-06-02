@@ -94,7 +94,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val blackCaptured = mutableListOf<String>()
     private var isChessGameOver = false
     private var serverWasWhiteLastTime = false
-    private var chessDifficulty = 1 // 0: Facile, 1: Medio, 2: Difficile
+    private var chessDifficulty = 1 // 0: Facile, 1: Medio, 2: Difficile, 3: Avanzato (Minimax)
 
     // Special moves state
     private var whiteKingMoved = false
@@ -133,14 +133,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private var assignedSide: String? = null 
     private var lastPaddleUpdate = 0L
-    private var smoothedRotationX = 0f
-    private val filterAlpha = 0.3f
+    private var smoothedTiltY = 0f
+    private val filterAlpha = 0.2f
 
     private var isServer = false
     private var isSinglePlayer = false
 
-    private enum class Direction { UP, DOWN, LEFT, RIGHT }
-    private var localDirection = Direction.RIGHT
+    private enum class Direction { STILL, UP, DOWN, LEFT, RIGHT }
+    private var localDirection = Direction.STILL
     private val gameHandler = Handler(Looper.getMainLooper())
     private var gameRunnable: Runnable? = null
     private val moveSpeed = 20f
@@ -201,7 +201,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         bluetoothAdapter = adapter
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -349,6 +349,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         } else if (currentGame == "Scacchi") {
             handleChessTouch(event)
+        } else if (currentGame == "Snake") {
+            handleSnakeSwipe(event)
         }
     }
 
@@ -414,7 +416,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (isMate) isChessGameOver = true
             
             val status = if (isMate) {
-                "SCACCO MATTO! Vince il ${if (currentTurnColor == "WHITE") "Nero" else "Bianco"}"
+                "SCACCO MATTO!\nVince il ${if (currentTurnColor == "WHITE") "Nero" else "Bianco"}"
             } else if (isCheck) {
                 "SCACCO! Tocca al ${if (currentTurnColor == "WHITE") "Bianco" else "Nero"}"
             } else if (playerColor == currentTurnColor) {
@@ -650,13 +652,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else { chessBoard[rRow][3] = chessBoard[rRow][0]; chessBoard[rRow][0] = null }
         }
 
-        chessBoard[toR][toC] = piece
-        enPassantSquare = if (piece.endsWith("PAWN") && abs(toR - fromR) == 2) Pair((fromR + toR) / 2, fromC) else null
+        // Promozione Pedone
+        var finalPiece = piece
+        if (piece.endsWith("PAWN")) {
+            if ((piece.startsWith("W") && toR == 0) || (piece.startsWith("B") && toR == 7)) {
+                finalPiece = if (piece.startsWith("W")) "W_QUEEN" else "B_QUEEN"
+            }
+        }
+
+        chessBoard[toR][toC] = finalPiece
+        enPassantSquare = if (finalPiece.endsWith("PAWN") && abs(toR - fromR) == 2) Pair((fromR + toR) / 2, fromC) else null
         
-        if (piece == "W_KING") whiteKingMoved = true
-        else if (piece == "B_KING") blackKingMoved = true
-        else if (piece == "W_ROOK") { if (fromC == 0) whiteRookA1Moved = true else if (fromC == 7) whiteRookH1Moved = true }
-        else if (piece == "B_ROOK") { if (fromC == 0) blackRookA8Moved = true else if (fromC == 7) blackRookH8Moved = true }
+        if (finalPiece == "W_KING") whiteKingMoved = true
+        else if (finalPiece == "B_KING") blackKingMoved = true
+        else if (finalPiece == "W_ROOK") { if (fromC == 0) whiteRookA1Moved = true else if (fromC == 7) whiteRookH1Moved = true }
+        else if (finalPiece == "B_ROOK") { if (fromC == 0) blackRookA8Moved = true else if (fromC == 7) blackRookH8Moved = true }
 
         currentTurnColor = if (currentTurnColor == "WHITE") "BLACK" else "WHITE"
         updateChessStatus(); chessView?.invalidate()
@@ -666,30 +676,117 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun makeAiMove() {
-        val moves = mutableListOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
+    private fun getBestMoveMinimax(depth: Int): Pair<Pair<Int, Int>, Pair<Int, Int>> {
+        val moves = getAllLegalMoves("BLACK", chessBoard)
+        var bestMove: Pair<Pair<Int, Int>, Pair<Int, Int>>? = null
+        var bestValue = Double.NEGATIVE_INFINITY
+
+        for (move in moves) {
+            val originalFrom = chessBoard[move.first.first][move.first.second]
+            val originalTo = chessBoard[move.second.first][move.second.second]
+            
+            // Applica mossa
+            chessBoard[move.second.first][move.second.second] = originalFrom
+            chessBoard[move.first.first][move.first.second] = null
+            
+            val boardValue = minimax(depth - 1, chessBoard, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, false)
+            
+            // Ripristina
+            chessBoard[move.first.first][move.first.second] = originalFrom
+            chessBoard[move.second.first][move.second.second] = originalTo
+            
+            if (boardValue >= bestValue) {
+                bestValue = boardValue
+                bestMove = move
+            }
+        }
+        return bestMove ?: moves.random()
+    }
+
+    private fun minimax(depth: Int, board: Array<Array<String?>>, alpha: Double, beta: Double, isMaximizing: Boolean): Double {
+        if (depth == 0) return -evaluateBoard(board) // Negate because evaluating for Black
         
+        var currentAlpha = alpha
+        var currentBeta = beta
+        
+        if (isMaximizing) {
+            var bestVal = Double.NEGATIVE_INFINITY
+            for (move in getAllLegalMoves("BLACK", board)) {
+                val fromP = board[move.first.first][move.first.second]
+                val toP = board[move.second.first][move.second.second]
+                board[move.second.first][move.second.second] = fromP
+                board[move.first.first][move.first.second] = null
+                
+                val value = minimax(depth - 1, board, currentAlpha, currentBeta, false)
+                
+                board[move.first.first][move.first.second] = fromP
+                board[move.second.first][move.second.second] = toP
+                
+                bestVal = maxOf(bestVal, value)
+                currentAlpha = maxOf(currentAlpha, bestVal)
+                if (currentBeta <= currentAlpha) break
+            }
+            return bestVal
+        } else {
+            var bestVal = Double.POSITIVE_INFINITY
+            for (move in getAllLegalMoves("WHITE", board)) {
+                val fromP = board[move.first.first][move.first.second]
+                val toP = board[move.second.first][move.second.second]
+                board[move.second.first][move.second.second] = fromP
+                board[move.first.first][move.first.second] = null
+                
+                val value = minimax(depth - 1, board, currentAlpha, currentBeta, true)
+                
+                board[move.first.first][move.first.second] = fromP
+                board[move.second.first][move.second.second] = toP
+                
+                bestVal = minOf(bestVal, value)
+                currentBeta = minOf(currentBeta, bestVal)
+                if (currentBeta <= currentAlpha) break
+            }
+            return bestVal
+        }
+    }
+
+    private fun evaluateBoard(board: Array<Array<String?>>): Double {
+        var total = 0.0
         for (r in 0..7) {
             for (c in 0..7) {
-                val p = chessBoard[r][c]
-                if (p != null && p.startsWith("B")) {
+                val p = board[r][c] ?: continue
+                val value = when (p.substring(2)) {
+                    "PAWN" -> 10.0; "KNIGHT" -> 30.0; "BISHOP" -> 30.0; "ROOK" -> 50.0; "QUEEN" -> 90.0; "KING" -> 900.0; else -> 0.0
+                }
+                if (p.startsWith("W")) total += value else total -= value
+            }
+        }
+        return total
+    }
+
+    private fun getAllLegalMoves(color: String, board: Array<Array<String?>>): List<Pair<Pair<Int, Int>, Pair<Int, Int>>> {
+        val legalMoves = mutableListOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val p = board[r][c]
+                if (p != null && p.startsWith(if (color == "WHITE") "W" else "B")) {
                     for (tr in 0..7) {
                         for (tc in 0..7) {
-                            if (isValidChessMove(r, c, tr, tc)) {
-                                moves.add(Pair(Pair(r, c), Pair(tr, tc)))
-                            }
+                            if (isValidChessMove(r, c, tr, tc)) legalMoves.add(Pair(Pair(r, c), Pair(tr, tc)))
                         }
                     }
                 }
             }
         }
+        return legalMoves
+    }
 
+    private fun makeAiMove() {
+        val moves = getAllLegalMoves("BLACK", chessBoard)
         if (moves.isEmpty()) return
 
         val finalMove = when (chessDifficulty) {
-            0 -> moves.random() // Facile: mossa completamente casuale
+            0 -> moves.random()
+            3 -> getBestMoveMinimax(3)
             else -> {
-                // Medio e Difficile: valutazione basata sul punteggio
                 val scoredMoves = moves.map { move ->
                     val from = move.first; val to = move.second
                     var score = 0
@@ -699,24 +796,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             "PAWN" -> 10; "KNIGHT" -> 30; "BISHOP" -> 30; "ROOK" -> 50; "QUEEN" -> 90; "KING" -> 900; else -> 0
                         }
                     }
-                    
                     if (chessDifficulty == 2) {
-                        // Difficile: incentivi extra
-                        score += to.first // Incentivo ad avanzare
-                        // Se la mossa mette in scacco, aggiungi punti
-                        val tempPiece = chessBoard[from.first][from.second]
-                        val originalTarget = chessBoard[to.first][to.second]
-                        chessBoard[to.first][to.second] = tempPiece
-                        chessBoard[from.first][from.second] = null
+                        score += to.first
+                        val tempP = chessBoard[from.first][from.second]; val oldT = chessBoard[to.first][to.second]
+                        chessBoard[to.first][to.second] = tempP; chessBoard[from.first][from.second] = null
                         if (isKingInCheck("WHITE", chessBoard)) score += 15
-                        chessBoard[from.first][from.second] = tempPiece
-                        chessBoard[to.first][to.second] = originalTarget
+                        chessBoard[from.first][from.second] = tempP; chessBoard[to.first][to.second] = oldT
                     }
                     move to score
                 }
-                val maxScore = scoredMoves.maxOf { it.second }
-                val bestMoves = scoredMoves.filter { it.second == maxScore }.map { it.first }
-                bestMoves.random()
+                val maxS = scoredMoves.maxOf { it.second }
+                scoredMoves.filter { it.second == maxS }.map { it.first }.random()
             }
         }
 
@@ -800,13 +890,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 mainLayout.setBackgroundColor(if (isServer) Color.WHITE else Color.BLACK)
                 createGrid(Color.argb(80, 200, 200, 200))
                 val centerX = screenWidth / 2f; val centerY = screenHeight / 2f
-                localDirection = if (isServer) Direction.LEFT else Direction.RIGHT
-                for (i in 0 until snakeLength) { val circle = createSnakeCircle(Color.GREEN); localSnake.add(circle); mainLayout.addView(circle) }
+                
+                localDirection = Direction.STILL
+                
+                // Server controlla Verde, Client controlla Blu
+                val myColor = if (isServer) Color.GREEN else Color.BLUE
+                val otherColor = if (isServer) Color.BLUE else Color.GREEN
+                
+                for (i in 0 until snakeLength) { val circle = createSnakeCircle(myColor); localSnake.add(circle); mainLayout.addView(circle) }
                 localSnake[0].x = if (isServer) centerX - 200f else centerX + 200f
                 localSnake[0].y = centerY
-                for (i in 0 until snakeLength) { val circle = createSnakeCircle(Color.BLUE); remoteSnake.add(circle); mainLayout.addView(circle) }
+                
+                for (i in 0 until snakeLength) { val circle = createSnakeCircle(otherColor); remoteSnake.add(circle); mainLayout.addView(circle) }
                 remoteSnake[0].x = if (isServer) centerX + 200f else centerX - 200f
                 remoteSnake[0].y = centerY
+                
                 startGameLoop()
             }
         }
@@ -877,7 +975,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun showDifficultyDialog() {
-        val levels = arrayOf("Facile", "Medio", "Difficile")
+        val levels = arrayOf("Facile", "Medio", "Difficile", "Avanzato (Minimax)")
         AlertDialog.Builder(this)
             .setTitle("Seleziona Difficoltà")
             .setItems(levels) { _, which ->
@@ -907,7 +1005,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 
                 chessStatusTextView = TextView(this).apply {
                     setTextColor(Color.BLACK); textSize = 20f; gravity = Gravity.CENTER
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 100)
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    setPadding(20, 10, 20, 10)
                     y = 10f
                 }
                 mainLayout.addView(chessStatusTextView)
@@ -941,6 +1040,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
 
+    private fun updatePongAi() {
+        remotePaddle?.let { rp ->
+            ball?.let { b ->
+                val targetY = b.y + b.height / 2 - paddleHeight / 2
+                val speed = 12f
+                if (rp.y < targetY - 10) rp.y += speed
+                else if (rp.y > targetY + 10) rp.y -= speed
+                rp.y = rp.y.coerceIn(0f, screenHeight.toFloat() - paddleHeight.toFloat())
+            }
+        }
+    }
+
     private fun updatePongBallServer() {
         ball?.let { b ->
             b.x += ballSpeedX; b.y += ballSpeedY
@@ -970,10 +1081,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         gameRunnable = object : Runnable {
             override fun run() {
                 if (currentGame == "Snake") {
+                    if (localDirection == Direction.STILL) {
+                        gameHandler.postDelayed(this, 30)
+                        return
+                    }
                     var newX = localSnake[0].x; var newY = localSnake[0].y
                     when (localDirection) {
                         Direction.UP -> newY -= moveSpeed; Direction.DOWN -> newY += moveSpeed
                         Direction.LEFT -> newX -= moveSpeed; Direction.RIGHT -> newX += moveSpeed
+                        else -> {}
                     }
                     if (newX < 0 || newX > screenWidth - snakeSize || newY < 0 || newY > screenHeight - snakeSize) {
                         currentGame = null; broadcast("SNAKE_WIN;"); showGameOverSnake(false, "Fuori campo!"); return
@@ -988,6 +1104,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     updateSnakePosition(localSnake, newX, newY); broadcast("G2_MOVE:${newX / screenWidth},${newY / screenHeight};")
                 } else if (currentGame == "Pong" && isServer) {
                     updatePongBallServer()
+                    if (isSinglePlayer) updatePongAi()
                 }
                 if (currentGame != null) gameHandler.postDelayed(this, 30)
             }
@@ -1163,13 +1280,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type == Sensor.TYPE_GYROSCOPE) {
-            val rotationX = event.values[0]; smoothedRotationX = smoothedRotationX * (1 - filterAlpha) + rotationX * filterAlpha
+        if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER) {
+            // Utilizziamo l'accelerometro per rilevare l'inclinazione (Tilt)
+            // In modalità Portrait, l'asse Y (event.values[1]) indica l'inclinazione avanti/dietro
+            val tiltY = event.values[1] 
+            smoothedTiltY = smoothedTiltY * (1 - filterAlpha) + tiltY * filterAlpha
+            
             val now = System.currentTimeMillis()
-            if (now - lastPaddleUpdate > 25) {
-                if (currentGame == "Pong" && assignedSide != null) {
-                    val p = if (assignedSide == "LEFT") localPaddle else remotePaddle
-                    p?.let { var ny = it.y + smoothedRotationX * 35f; ny = ny.coerceIn(0f, screenHeight.toFloat() - paddleHeight.toFloat()); it.y = ny; broadcast("PONG_PADDLE:${it.y / screenHeight};") }
+            if (now - lastPaddleUpdate > 20) {
+                if (currentGame == "Pong") {
+                    val side = assignedSide ?: if (isSinglePlayer) "LEFT" else null
+                    if (side != null) {
+                        val p = if (side == "LEFT") localPaddle else remotePaddle
+                        p?.let {
+                            // Mappa l'inclinazione (range circa -5 a 5) alla posizione dello schermo
+                            // Posizione neutra (telefono verticale) = centro
+                            val sensitivity = 1.5f
+                            var targetY = (screenHeight / 2f) + (smoothedTiltY * (screenHeight / 10f) * sensitivity) - (paddleHeight / 2f)
+                            targetY = targetY.coerceIn(0f, screenHeight.toFloat() - paddleHeight.toFloat())
+                            it.y = targetY
+                            broadcast("PONG_PADDLE:${it.y / screenHeight};")
+                        }
+                    }
                 }
                 lastPaddleUpdate = now
             }
