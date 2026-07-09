@@ -183,6 +183,23 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var remotePongScore = 0
     private var pongScoreView: TextView? = null
 
+    // Battleship Game State
+    private var naviView: NaviView? = null
+    private var myShips = Array(10) { IntArray(10) } // Contiene l'ID della nave (1, 2, 3...)
+    private var shipIdToSize = mutableMapOf<Int, Int>()
+    private var myShots = Array(10) { IntArray(10) }
+    private var opponentShots = Array(10) { IntArray(10) }
+    private var opponentSunkShips = mutableListOf<Int>() // Taglie delle navi affondate dall'avversario
+    private var sunkShipsRects = mutableListOf<Rect>() // Coordinate delle navi affondate sul tabellone grande
+    private var isNaviPlacing = true
+    private val shipSizes = intArrayOf(4, 3, 3, 2, 2, 2, 1, 1, 1, 1)
+    private var currentShipIndex = 0
+    private var isHorizontal = true
+    private var totalSegments = 20
+    private var isNaviMyTurn = false
+    private var naviStatusTextView: TextView? = null
+    private var btnRotate: Button? = null
+
     // Chess Game State
     private var chessView: ChessView? = null
     private var playerColor: String = "WHITE" // Default
@@ -455,6 +472,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     when (name) {
                         "Pallina" -> startRedBallGame()
                         "Snake" -> startSnakeGame()
+                        "Navi" -> startNaviGame()
                         "Pong" -> startPongGame()
                         "Scacchi" -> startChessGame()
                     }
@@ -587,6 +605,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         } else if (currentGame == "Scacchi") {
             handleChessTouch(event)
+        } else if (currentGame == "Navi") {
+            handleNaviTouch(event)
         } else if (currentGame == "Snake") {
             handleSnakeSwipe(event)
         }
@@ -1110,6 +1130,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         pongScoreView?.let { mainLayout.removeView(it) }; pongScoreView = null
         chessView?.let { mainLayout.removeView(it) }; chessView = null
         chessStatusTextView?.let { mainLayout.removeView(it) }; chessStatusTextView = null
+        naviView?.let { mainLayout.removeView(it) }; naviView = null
+        naviStatusTextView?.let { mainLayout.removeView(it) }; naviStatusTextView = null
+        btnRotate?.let { mainLayout.removeView(it) }; btnRotate = null
+        sunkShipsRects.clear()
         redBall.visibility = View.GONE
         sensorManager.unregisterListener(this)
         bottomBar.visibility = View.VISIBLE
@@ -1352,6 +1376,170 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun stopGameLoop() { gameRunnable?.let { gameHandler.removeCallbacks(it) }; gameRunnable = null }
 
+    private fun startNaviGame() {
+        runOnUiThread {
+            stopGameLoop(); currentGame = "Navi"; clearAllGameViews()
+            myShips = Array(10) { IntArray(10) }
+            shipIdToSize.clear()
+            myShots = Array(10) { IntArray(10) }
+            opponentShots = Array(10) { IntArray(10) }
+            opponentSunkShips.clear()
+            sunkShipsRects.clear()
+            isNaviPlacing = true
+            currentShipIndex = 0
+            isHorizontal = true
+            isNaviMyTurn = isServer
+            
+            mainLayout.post {
+                screenWidth = mainLayout.width
+                screenHeight = mainLayout.height
+                
+                naviStatusTextView = TextView(this).apply {
+                    setTextColor(Color.BLACK); textSize = 20f; gravity = Gravity.CENTER
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    setPadding(20, 10, 20, 10)
+                    y = 10f
+                }
+                mainLayout.addView(naviStatusTextView)
+
+                btnRotate = Button(this).apply {
+                    text = "Ruota: Orizzontale"
+                    setOnClickListener {
+                        isHorizontal = !isHorizontal
+                        text = if (isHorizontal) "Ruota: Orizzontale" else "Ruota: Verticale"
+                    }
+                    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    layoutParams = lp
+                    x = (screenWidth / 2f) - 150f
+                    y = 120f
+                }
+                mainLayout.addView(btnRotate)
+
+                updateNaviStatus()
+
+                naviView = NaviView(this).apply {
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+                mainLayout.addView(naviView)
+            }
+        }
+    }
+
+    private fun updateNaviStatus() {
+        runOnUiThread {
+            val status = if (isNaviPlacing) {
+                val size = if (currentShipIndex < shipSizes.size) shipSizes[currentShipIndex] else 0
+                "Piazza nave lunga $size (${currentShipIndex + 1}/${shipSizes.size})"
+            } else if (isNaviMyTurn) {
+                "Tocca a te! Attacca l'avversario"
+            } else {
+                "Attendi il turno dell'avversario..."
+            }
+            naviStatusTextView?.text = status
+            if (!isNaviPlacing) {
+                btnRotate?.let { mainLayout.removeView(it) }
+                btnRotate = null
+            }
+        }
+    }
+
+    private fun handleNaviTouch(event: MotionEvent) {
+        if (event.action != MotionEvent.ACTION_UP) return
+        val w = naviView?.width?.toFloat() ?: 0f
+        val h = naviView?.height?.toFloat() ?: 0f
+        val boardSize = (if (w < h) w else h) * 0.9f
+        val cellSize = boardSize / 10
+        val offsetX = (w - boardSize) / 2
+        val offsetY = (h - boardSize) / 2
+
+        val col = ((event.x - offsetX) / cellSize).toInt()
+        val row = ((event.y - offsetY) / cellSize).toInt()
+
+        if (row in 0..9 && col in 0..9) {
+            if (isNaviPlacing) {
+                if (currentShipIndex < shipSizes.size) {
+                    val size = shipSizes[currentShipIndex]
+                    if (canPlaceShip(row, col, size, isHorizontal)) {
+                        placeShip(row, col, size, isHorizontal)
+                        currentShipIndex++
+                        if (currentShipIndex >= shipSizes.size) {
+                            isNaviPlacing = false
+                            Toast.makeText(this, "Navi piazzate! Inizio battaglia.", Toast.LENGTH_SHORT).show()
+                        }
+                        updateNaviStatus()
+                        naviView?.invalidate()
+                    } else {
+                        Toast.makeText(this, "Non puoi piazzare la nave qui!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else if (isNaviMyTurn) {
+                if (myShots[row][col] == 0) {
+                    broadcast("NAVI_ATTACK:$row,$col;")
+                }
+            }
+        }
+    }
+
+    private fun canPlaceShip(r: Int, c: Int, size: Int, horizontal: Boolean): Boolean {
+        if (horizontal) {
+            if (c + size > 10) return false
+            for (i in 0 until size) if (myShips[r][c + i] > 0) return false
+        } else {
+            if (r + size > 10) return false
+            for (i in 0 until size) if (myShips[r + i][c] > 0) return false
+        }
+        return true
+    }
+
+    private fun placeShip(r: Int, c: Int, size: Int, horizontal: Boolean) {
+        val shipId = currentShipIndex + 1
+        shipIdToSize[shipId] = size
+        if (horizontal) {
+            for (i in 0 until size) myShips[r][c + i] = shipId
+        } else {
+            for (i in 0 until size) myShips[r + i][c] = shipId
+        }
+    }
+
+    private fun isShipSunk(shipId: Int): Boolean {
+        for (r in 0..9) {
+            for (c in 0..9) {
+                if (myShips[r][c] == shipId && opponentShots[r][c] != 1) return false
+            }
+        }
+        return true
+    }
+
+    private fun getShipRect(shipId: Int): Rect? {
+        var minR = 10; var maxR = -1; var minC = 10; var maxC = -1
+        var found = false
+        for (r in 0..9) {
+            for (c in 0..9) {
+                if (myShips[r][c] == shipId) {
+                    if (r < minR) minR = r
+                    if (r > maxR) maxR = r
+                    if (c < minC) minC = c
+                    if (c > maxC) maxC = c
+                    found = true
+                }
+            }
+        }
+        return if (found) Rect(minC, minR, maxC, maxR) else null
+    }
+
+    private fun checkNaviGameOver(ships: Array<IntArray>, shots: Array<IntArray>): Boolean {
+        var hits = 0
+        for (r in 0..9) for (c in 0..9) if (ships[r][c] > 0 && shots[r][c] == 1) hits++
+        return hits >= totalSegments
+    }
+
+    private fun showGameOverNavi(won: Boolean) {
+        runOnUiThread {
+            val msg = if (won) "HAI VINTO! Tutte le navi nemiche affondate." else "HAI PERSO! Tutte le tue navi sono affondate."
+            AlertDialog.Builder(this).setTitle("Battaglia Navale").setMessage(msg).setPositiveButton("OK") { _, _ -> clearAllGameViews(); currentGame = null }.setCancelable(false).show()
+        }
+    }
+
     private fun startRedBallGame() {
         runOnUiThread {
             stopGameLoop(); currentGame = "Pallina"; clearAllGameViews()
@@ -1418,7 +1606,53 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else if (message.startsWith("MOVE:")) { val c = message.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
                 else if (message == "UP") { redBall.visibility = View.GONE }
                 else if (message.startsWith("START_GAME:")) {
-                    val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame() }
+                    val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame() }
+                } else if (message.startsWith("NAVI_ATTACK:")) {
+                    val c = message.substring(12).split(","); val r = c[0].toInt(); val col = c[1].toInt()
+                    val shipId = myShips[r][col]
+                    val hit = shipId > 0
+                    opponentShots[r][col] = if (hit) 1 else 2
+                    
+                    var sunkSize = 0
+                    var shipRectStr = ""
+                    if (hit) {
+                        if (isShipSunk(shipId)) {
+                            sunkSize = shipIdToSize[shipId] ?: 0
+                            val rect = getShipRect(shipId)
+                            if (rect != null) {
+                                shipRectStr = ",${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                            }
+                        }
+                    }
+                    
+                    broadcast("NAVI_RESULT:$r,$col,${if (hit) 1 else 2},$sunkSize$shipRectStr;")
+                    isNaviMyTurn = true
+                    updateNaviStatus()
+                    naviView?.invalidate()
+                    if (hit && checkNaviGameOver(myShips, opponentShots)) {
+                        broadcast("NAVI_WIN;")
+                        showGameOverNavi(false)
+                    }
+                } else if (message.startsWith("NAVI_RESULT:")) {
+                    val c = message.substring(12).split(",")
+                    val r = c[0].toInt(); val col = c[1].toInt(); val res = c[2].toInt()
+                    val sunkSize = if (c.size > 3) c[3].toInt() else 0
+                    
+                    myShots[r][col] = res
+                    if (sunkSize > 0) {
+                        opponentSunkShips.add(sunkSize)
+                        if (c.size > 7) {
+                            val sc = c[4].toInt(); val sr = c[5].toInt(); val ec = c[6].toInt(); val er = c[7].toInt()
+                            sunkShipsRects.add(Rect(sc, sr, ec, er))
+                        }
+                        Toast.makeText(this@MainActivity, "AFFONDATA! Nave da $sunkSize", Toast.LENGTH_SHORT).show()
+                    }
+                    
+                    isNaviMyTurn = false
+                    updateNaviStatus()
+                    naviView?.invalidate()
+                } else if (message == "NAVI_WIN") {
+                    showGameOverNavi(true)
                 } else if (message.startsWith("CHESS_COLOR:")) {
                     playerColor = message.substring(12)
                     updateChessStatus()
@@ -1555,6 +1789,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 when (gameName) {
                     "Pallina" -> startRedBallGame()
                     "Snake" -> startSnakeGame()
+                    "Navi" -> startNaviGame()
                     "Pong" -> startPongGame()
                     "Scacchi" -> startChessGame()
                 }
@@ -1736,6 +1971,98 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 paint.color = Color.BLACK
                 canvas.drawText(pieceChar, centerX, centerY, paint)
                 paint.style = Paint.Style.FILL
+            }
+        }
+    }
+
+    inner class NaviView(context: Context) : View(context) {
+        private val paint = Paint().apply { isAntiAlias = true; style = Paint.Style.FILL }
+        override fun onDraw(canvas: Canvas) {
+            if (currentGame != "Navi") return
+            val w = width.toFloat(); val h = height.toFloat()
+            val boardSize = (if (w < h) w else h) * 0.85f; val cellSize = boardSize / 10
+            val offsetX = (w - boardSize) / 2; val offsetY = (h - boardSize) / 2 + 100f
+
+            // Disegna Flotta Avversaria (Sopra il tabellone)
+            drawFleetStatus(canvas, offsetX, offsetY - 250f, cellSize)
+
+            // Board dell'avversario (quella che attacco)
+            paint.color = Color.LTGRAY; canvas.drawRect(offsetX, offsetY, offsetX + boardSize, offsetY + boardSize, paint)
+            
+            // Disegna evidenziazione navi affondate
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(120, 255, 0, 0)
+            for (rect in sunkShipsRects) {
+                canvas.drawRect(
+                    offsetX + rect.left * cellSize + 4,
+                    offsetY + rect.top * cellSize + 4,
+                    offsetX + (rect.right + 1) * cellSize - 4,
+                    offsetY + (rect.bottom + 1) * cellSize - 4,
+                    paint
+                )
+            }
+
+            paint.color = Color.BLACK; paint.style = Paint.Style.STROKE
+            for (i in 0..10) {
+                canvas.drawLine(offsetX + i * cellSize, offsetY, offsetX + i * cellSize, offsetY + boardSize, paint)
+                canvas.drawLine(offsetX, offsetY + i * cellSize, offsetX + boardSize, offsetY + i * cellSize, paint)
+            }
+            paint.style = Paint.Style.FILL
+            for (r in 0..9) for (c in 0..9) {
+                if (isNaviPlacing && myShips[r][c] > 0) {
+                    paint.color = Color.GREEN
+                    canvas.drawRect(offsetX + c * cellSize + 2, offsetY + r * cellSize + 2, offsetX + (c + 1) * cellSize - 2, offsetY + (r + 1) * cellSize - 2, paint)
+                } else if (myShots[r][c] == 1) { 
+                    paint.color = Color.RED; canvas.drawCircle(offsetX + c * cellSize + cellSize / 2, offsetY + r * cellSize + cellSize / 2, cellSize / 3, paint) 
+                } else if (myShots[r][c] == 2) { 
+                    paint.color = Color.WHITE; canvas.drawCircle(offsetX + c * cellSize + cellSize / 2, offsetY + r * cellSize + cellSize / 2, cellSize / 3, paint) 
+                }
+            }
+
+            // La mia board (piccola, in basso)
+            val miniSize = boardSize * 0.35f; val miniCell = miniSize / 10
+            val miniX = offsetX; val miniY = offsetY + boardSize + 40f
+            paint.color = Color.DKGRAY; canvas.drawRect(miniX, miniY, miniX + miniSize, miniY + miniSize, paint)
+            for (r in 0..9) for (c in 0..9) {
+                if (myShips[r][c] > 0) {
+                    paint.color = if (opponentShots[r][c] == 1) Color.RED else Color.GREEN
+                    canvas.drawRect(miniX + c * miniCell + 2, miniY + r * miniCell + 2, miniX + (c + 1) * miniCell - 2, miniY + (r + 1) * miniCell - 2, paint)
+                } else if (opponentShots[r][c] == 2) {
+                    paint.color = Color.WHITE
+                    canvas.drawCircle(miniX + c * miniCell + miniCell / 2, miniY + r * miniCell + miniCell / 2, miniCell / 3, paint)
+                }
+            }
+        }
+
+        private fun drawFleetStatus(canvas: Canvas, x: Float, y: Float, cellSize: Float) {
+            val sizes = intArrayOf(4, 3, 2, 1)
+            val counts = intArrayOf(1, 2, 3, 4)
+            var currentY = y
+            val shipIconSize = cellSize * 0.35f
+            val spacingY = shipIconSize + 8f
+            
+            paint.color = Color.BLACK
+            paint.textSize = 30f
+            paint.style = Paint.Style.FILL
+            canvas.drawText("FLOTTA NEMICA:", x, y - 20f, paint)
+
+            // Copia delle navi affondate per poterle "spuntare" una alla volta
+            val remainingSunk = opponentSunkShips.toMutableList()
+
+            for (i in sizes.indices) {
+                val size = sizes[i]
+                val count = counts[i]
+                for (j in 0 until count) {
+                    val isSunk = remainingSunk.remove(size)
+                    paint.color = if (isSunk) Color.RED else Color.GRAY
+                    paint.style = Paint.Style.FILL
+                    
+                    val startX = x + j * (size * shipIconSize + 20f)
+                    for (s in 0 until size) {
+                        canvas.drawRect(startX + s * shipIconSize, currentY, startX + (s + 1) * shipIconSize - 2, currentY + shipIconSize, paint)
+                    }
+                }
+                currentY += spacingY
             }
         }
     }
