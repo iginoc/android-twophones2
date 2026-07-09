@@ -17,6 +17,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -39,6 +42,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.constraintlayout.widget.ConstraintLayout
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sin
@@ -50,14 +56,109 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val NAME = "TwoPhones"
 
     private lateinit var bluetoothAdapter: BluetoothAdapter
+    private lateinit var wifiP2pManager: WifiP2pManager
+    private lateinit var wifiChannel: WifiP2pManager.Channel
+    private var isWifiMode = false
+    private var isHotspotMode = false
+    private var wifiServerThread: WifiServerThread? = null
+    private val wifiIntentFilter = android.content.IntentFilter().apply {
+        addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
+        addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+        addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+        addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
+    }
+
+    private val wifiReceiver = object : android.content.BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            when (intent.action) {
+                WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
+                    val state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1)
+                    if (state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) {
+                        Toast.makeText(this@MainActivity, "WiFi P2P Disabilitato! Attiva il WiFi.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
+                    val networkInfo = intent.getParcelableExtra<android.net.NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
+                    if (networkInfo?.isConnected == true) {
+                        wifiP2pManager.requestConnectionInfo(wifiChannel) { info ->
+                            if (info.groupFormed) {
+                                if (info.isGroupOwner) {
+                                    if (wifiServerThread == null) {
+                                        wifiServerThread = WifiServerThread()
+                                        wifiServerThread?.start()
+                                    }
+                                } else if (info.groupOwnerAddress != null) {
+                                    WifiConnectThread(info.groupOwnerAddress.hostAddress).start()
+                                }
+                            }
+                        }
+                    }
+                }
+                WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
+                    if (isWifiMode) {
+                        wifiP2pManager.requestPeers(wifiChannel) { peers ->
+                            val deviceNames = mutableListOf<String>()
+                            val devices = mutableListOf<WifiP2pDevice>()
+                            peers.deviceList.forEach { device ->
+                                val status = when(device.status) {
+                                    WifiP2pDevice.AVAILABLE -> "Disponibile"
+                                    WifiP2pDevice.INVITED -> "Invitato"
+                                    WifiP2pDevice.CONNECTED -> "Connesso"
+                                    WifiP2pDevice.FAILED -> "Fallito"
+                                    WifiP2pDevice.UNAVAILABLE -> "Non disp."
+                                    else -> "?"
+                                }
+                                deviceNames.add("${device.deviceName} ($status)")
+                                devices.add(device)
+                            }
+                            val adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, deviceNames)
+                            deviceList.adapter = adapter
+                            deviceList.setOnItemClickListener { _, _, position, _ ->
+                                val device = devices[position]
+                                if (device.status == WifiP2pDevice.CONNECTED) {
+                                    Toast.makeText(this@MainActivity, "Già connesso, provo a stabilire il socket...", Toast.LENGTH_SHORT).show()
+                                    wifiP2pManager.requestConnectionInfo(wifiChannel) { info ->
+                                        if (info.groupFormed && info.groupOwnerAddress != null) {
+                                            if (info.isGroupOwner) {
+                                                if (wifiServerThread == null) { wifiServerThread = WifiServerThread(); wifiServerThread?.start() }
+                                            } else {
+                                                WifiConnectThread(info.groupOwnerAddress.hostAddress).start()
+                                            }
+                                        }
+                                    }
+                                    return@setOnItemClickListener
+                                }
+                                val config = WifiP2pConfig().apply { 
+                                    deviceAddress = device.deviceAddress
+                                    groupOwnerIntent = 15 // Proviamo a forzare questo come server se possibile
+                                }
+                                wifiP2pManager.connect(wifiChannel, config, object : WifiP2pManager.ActionListener {
+                                    override fun onSuccess() { Toast.makeText(this@MainActivity, "Richiesta connessione inviata", Toast.LENGTH_SHORT).show() }
+                                    override fun onFailure(reason: Int) { Toast.makeText(this@MainActivity, "Errore connessione: $reason", Toast.LENGTH_SHORT).show() }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private lateinit var deviceList: ListView
     private lateinit var selectionLayout: LinearLayout
     private lateinit var redBall: View
     private var greenBall: View? = null
     private lateinit var mainLayout: ConstraintLayout
     private lateinit var bottomBar: View
-    private val connectedThreads = java.util.Collections.synchronizedList(mutableListOf<ConnectedThread>())
+    private val connectedThreads = java.util.Collections.synchronizedList(mutableListOf<ThreadInterface>())
     private var serverThread: AcceptThread? = null
+
+    private interface ThreadInterface {
+        fun write(b: ByteArray)
+        fun cancel()
+        fun start()
+    }
 
     private var screenWidth = 0
     private var screenHeight = 0
@@ -163,6 +264,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        wifiP2pManager = getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
+        wifiChannel = wifiP2pManager.initialize(this, mainLooper, null)
+
         mainLayout = findViewById(R.id.gameArea)
         bottomBar = findViewById(R.id.bottomBar)
         deviceList = findViewById(R.id.deviceList)
@@ -173,6 +277,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         findViewById<Button>(R.id.btnExit).setOnClickListener {
             finishAndRemoveTask()
             exitProcess(0)
+        }
+
+        findViewById<Button>(R.id.btnSearch).setOnClickListener {
+            if (isSinglePlayer) return@setOnClickListener
+            if (isWifiMode) setupWifiP2p() else setupBluetooth()
         }
 
         setupGameButtons()
@@ -202,16 +311,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-
-        val permissions = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
-            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            permissions.add(Manifest.permission.BLUETOOTH)
-            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        requestPermissionLauncher.launch(permissions.toTypedArray())
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -246,6 +345,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setOnClickListener {
                 isSinglePlayer = false
+                isWifiMode = false
                 mainLayout.removeView(selectionLayout)
                 deviceList.visibility = View.VISIBLE
                 val permissions = mutableListOf<String>()
@@ -260,10 +360,84 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
+        val btnWifi = Button(this).apply {
+            text = "2 Giocatori (WiFi P2P)"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 20, 0, 20) }
+            setOnClickListener {
+                isSinglePlayer = false
+                isWifiMode = true
+                isHotspotMode = false
+                mainLayout.removeView(selectionLayout)
+                deviceList.visibility = View.VISIBLE
+                val permissions = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                }
+                permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                requestPermissionLauncher.launch(permissions.toTypedArray())
+                setupWifiP2p()
+            }
+        }
+
+        val btnHotspot = Button(this).apply {
+            text = "2 Giocatori (Hotspot / LAN)"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 20, 0, 20) }
+            setOnClickListener {
+                showHotspotChoiceDialog()
+            }
+        }
+
         selectionLayout.addView(btnSingle)
         selectionLayout.addView(btnMulti)
+        selectionLayout.addView(btnWifi)
+        selectionLayout.addView(btnHotspot)
         mainLayout.addView(selectionLayout)
         deviceList.visibility = View.GONE
+    }
+
+    private fun showHotspotChoiceDialog() {
+        val options = arrayOf("Sono l'Hotspot (Server)", "Sono il Client (Connesso al WiFi)")
+        AlertDialog.Builder(this)
+            .setTitle("Modalità Hotspot / LAN")
+            .setItems(options) { _, which ->
+                isSinglePlayer = false
+                isWifiMode = true
+                isHotspotMode = true
+                mainLayout.removeView(selectionLayout)
+                deviceList.visibility = View.GONE
+                
+                if (which == 0) {
+                    // Server
+                    isServer = true
+                    if (wifiServerThread == null) {
+                        wifiServerThread = WifiServerThread()
+                        wifiServerThread?.start()
+                        Toast.makeText(this, "Server avviato, in attesa del client...", Toast.LENGTH_LONG).show()
+                    }
+                    updateUIForRole()
+                } else {
+                    // Client
+                    isServer = false
+                    val gateway = getGatewayIp()
+                    Toast.makeText(this, "Connessione a $gateway...", Toast.LENGTH_SHORT).show()
+                    WifiConnectThread(gateway).start()
+                }
+            }
+            .show()
+    }
+
+    private fun getGatewayIp(): String {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        val dhcp = wm.dhcpInfo
+        val ip = dhcp.gateway
+        if (ip == 0) return "192.168.43.1" // Fallback classico hotspot Android
+        return String.format(
+            "%d.%d.%d.%d",
+            ip and 0xff,
+            ip shr 8 and 0xff,
+            ip shr 16 and 0xff,
+            ip shr 24 and 0xff
+        )
     }
 
     private fun setupGameButtons() {
@@ -285,8 +459,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         "Scacchi" -> startChessGame()
                     }
                 } else {
+                    Toast.makeText(this, "Invio richiesta: $name...", Toast.LENGTH_SHORT).show()
                     broadcast("GAME_REQ:$name;")
-                    Toast.makeText(this, "Richiesta inviata a l'altro giocatore...", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -303,6 +477,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("MissingPermission")
     private fun setupBluetooth() {
         if (isSinglePlayer) return
+        runOnUiThread { deviceList.adapter = null }
+        if (isWifiMode) {
+            setupWifiP2p()
+            return
+        }
         val pairedDevices: Set<BluetoothDevice>? = bluetoothAdapter.bondedDevices
         val deviceNames = mutableListOf<String>()
         val devices = mutableListOf<BluetoothDevice>()
@@ -316,6 +495,65 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     @SuppressLint("MissingPermission")
     private fun connectToDevice(device: BluetoothDevice) { ConnectThread(device).start() }
+
+    @SuppressLint("MissingPermission")
+    private fun setupWifiP2p() {
+        runOnUiThread { deviceList.adapter = null }
+        wifiP2pManager.discoverPeers(wifiChannel, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { Toast.makeText(this@MainActivity, "Ricerca WiFi avviata", Toast.LENGTH_SHORT).show() }
+            override fun onFailure(reasonCode: Int) { Toast.makeText(this@MainActivity, "Errore ricerca WiFi: $reasonCode", Toast.LENGTH_SHORT).show() }
+        })
+    }
+
+    private inner class WifiServerThread : Thread() {
+        override fun run() {
+            var serverSocket: ServerSocket? = null
+            try {
+                serverSocket = ServerSocket(8888)
+                serverSocket.reuseAddress = true
+                while (!isInterrupted) {
+                    val socket = serverSocket.accept()
+                    manageWifiSocket(socket, true)
+                }
+            } catch (e: IOException) {
+                runOnUiThread { Toast.makeText(this@MainActivity, "Server WiFi: ${e.message}", Toast.LENGTH_SHORT).show() }
+            } finally {
+                try { serverSocket?.close() } catch (e: Exception) {}
+            }
+        }
+    }
+
+    private inner class WifiConnectThread(val host: String) : Thread() {
+        override fun run() {
+            val socket = Socket()
+            try {
+                socket.reuseAddress = true
+                socket.connect(InetSocketAddress(host, 8888), 5000)
+                manageWifiSocket(socket, false)
+            } catch (e: IOException) {
+                runOnUiThread { 
+                    Toast.makeText(this@MainActivity, "Errore connessione a $host. Riprova.", Toast.LENGTH_LONG).show() 
+                    isWifiMode = false // Reset per permettere riprova
+                }
+                try { socket.close() } catch (e2: IOException) {}
+            }
+        }
+    }
+
+    private fun manageWifiSocket(socket: Socket, accepted: Boolean) {
+        isServer = accepted
+        if (accepted) {
+            assignedSide = "RIGHT"
+        }
+        runOnUiThread { deviceList.visibility = View.GONE; Toast.makeText(this, "WiFi Connesso!", Toast.LENGTH_SHORT).show(); updateUIForRole() }
+        val thread = WifiConnectedThread(socket)
+        if (isServer) {
+            val side = if (connectedThreads.isEmpty()) "LEFT" else "RIGHT"
+            thread.assignedSide = side
+            thread.write("ASSIGN_SIDE:$side;".toByteArray())
+        }
+        connectedThreads.add(thread); thread.start()
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (currentGame == "Snake") {
@@ -1126,8 +1364,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun manageConnectedSocket(socket: BluetoothSocket, accepted: Boolean) {
+        isServer = accepted
         if (accepted) {
-            isServer = true
             assignedSide = "RIGHT"
         }
         runOnUiThread { deviceList.visibility = View.GONE; Toast.makeText(this, "Connesso!", Toast.LENGTH_SHORT).show(); updateUIForRole() }
@@ -1167,7 +1405,53 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private inner class ConnectedThread(private val mmSocket: BluetoothSocket) : Thread() {
+    private fun processReceivedMessage(rawMsg: String, fromThread: ThreadInterface) {
+        val message = rawMsg.trim()
+        if (message.isEmpty()) return
+        
+        runOnUiThread {
+            try {
+                if (message.startsWith("DRAW:")) {
+                    val c = message.substring(5).split(",")
+                    val otherColor = if (isServer) Color.BLUE else Color.RED
+                    createDot(c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight, otherColor)
+                } else if (message.startsWith("MOVE:")) { val c = message.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
+                else if (message == "UP") { redBall.visibility = View.GONE }
+                else if (message.startsWith("START_GAME:")) {
+                    val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame() }
+                } else if (message.startsWith("CHESS_COLOR:")) {
+                    playerColor = message.substring(12)
+                    updateChessStatus()
+                    chessView?.invalidate()
+                } else if (message.startsWith("CHESS_MOVE:")) {
+                    val c = message.substring(11).split(",")
+                    moveChessPiece(c[0].toInt(), c[1].toInt(), c[2].toInt(), c[3].toInt(), animate = true)
+                } else if (message.startsWith("GAME_REQ:")) {
+                    val g = message.substring(9)
+                    showGameRequestDialog(g)
+                } else if (message.startsWith("G2_MOVE:")) { val c = message.substring(8).split(","); updateSnakePosition(remoteSnake, c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight) }
+                else if (message == "SNAKE_WIN") { currentGame = null; showGameOverSnake(true) }
+                else if (message.startsWith("PONG_PADDLE:")) { 
+                    val y = message.substring(12).toFloat() * screenHeight
+                    if (isServer) { 
+                        if ((fromThread as? ConnectedThread)?.assignedSide == "LEFT" || (fromThread as? WifiConnectedThread)?.assignedSide == "LEFT") localPaddle?.y = y 
+                        else remotePaddle?.y = y 
+                    } else { 
+                        if (assignedSide == "LEFT") remotePaddle?.y = y else localPaddle?.y = y 
+                    } 
+                }
+                else if (message.startsWith("PONG_BALL:")) { val c = message.substring(10).split(","); ball?.x = c[0].toFloat() * screenWidth; ball?.y = c[1].toFloat() * screenHeight; ball?.visibility = View.VISIBLE }
+                else if (message.startsWith("PONG_SCORE:")) { val c = message.substring(11).split(","); localPongScore = c[0].toInt(); remotePongScore = c[1].toInt(); updatePongScoreUI() }
+                else if (message.startsWith("ASSIGN_SIDE:")) { 
+                    this@MainActivity.assignedSide = message.substring(12)
+                    if (fromThread is WifiConnectedThread) fromThread.assignedSide = this@MainActivity.assignedSide
+                    updateUIForRole() 
+                }
+            } catch (e: Exception) {}
+        }
+    }
+
+    private inner class ConnectedThread(private val mmSocket: BluetoothSocket) : Thread(), ThreadInterface {
         private val mmInStream = mmSocket.inputStream
         private val mmOutStream = mmSocket.outputStream
         private val writeQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -1179,6 +1463,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     while (!Thread.currentThread().isInterrupted) {
                         val data = writeQueue.take()
                         mmOutStream.write(data)
+                        mmOutStream.flush()
                     }
                 } catch (e: Exception) { }
             }
@@ -1194,47 +1479,59 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val rawMessage = String(buffer, 0, bytes); val messages = rawMessage.split(";")
                 for (message in messages) {
                     if (message.isEmpty()) continue
-                    handleMessage(message, this)
+                    processReceivedMessage(message, this)
                     if (isServer) {
                         if (message.startsWith("PONG_PADDLE:") || message.startsWith("KART_STEER:")) continue
                         val relayMsg = "$message;"; val msgBytes = relayMsg.toByteArray()
-                        synchronized(connectedThreads) { for (thread in connectedThreads) { if (thread != this) thread.write(msgBytes) } }
+                        synchronized(connectedThreads) { for (thread in connectedThreads) { if (thread != this as ThreadInterface) thread.write(msgBytes) } }
                     }
                 }
             }
         }
-        private fun handleMessage(message: String, fromThread: ConnectedThread) {
-            runOnUiThread {
+        override fun write(b: ByteArray) { writeQueue.offer(b) }
+        override fun cancel() { try { mmSocket.close(); this.interrupt() } catch (e: IOException) { } }
+    }
+
+    private inner class WifiConnectedThread(private val socket: Socket) : Thread(), ThreadInterface {
+        private val mmInStream = socket.getInputStream()
+        private val mmOutStream = socket.getOutputStream()
+        private val writeQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        var assignedSide: String? = null
+
+        override fun run() {
+            val writerThread = Thread {
                 try {
-                    if (message.startsWith("DRAW:")) {
-                        val c = message.substring(5).split(",")
-                        val otherColor = if (isServer) Color.BLUE else Color.RED
-                        createDot(c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight, otherColor)
-                    } else if (message.startsWith("MOVE:")) { val c = message.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
-                    else if (message == "UP") { redBall.visibility = View.GONE }
-                    else if (message.startsWith("START_GAME:")) {
-                        val g = message.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame() }
-                    } else if (message.startsWith("CHESS_COLOR:")) {
-                        playerColor = message.substring(12)
-                        updateChessStatus()
-                        chessView?.invalidate()
-                    } else if (message.startsWith("CHESS_MOVE:")) {
-                        val c = message.substring(11).split(",")
-                        moveChessPiece(c[0].toInt(), c[1].toInt(), c[2].toInt(), c[3].toInt(), animate = true)
-                    } else if (message.startsWith("GAME_REQ:")) {
-                        val g = message.substring(9)
-                        showGameRequestDialog(g)
-                    } else if (message.startsWith("G2_MOVE:")) { val c = message.substring(8).split(","); updateSnakePosition(remoteSnake, c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight) }
-                    else if (message == "SNAKE_WIN") { currentGame = null; showGameOverSnake(true) }
-                    else if (message.startsWith("PONG_PADDLE:")) { val y = message.substring(12).toFloat() * screenHeight; if (isServer) { if (fromThread.assignedSide == "LEFT") localPaddle?.y = y else if (fromThread.assignedSide == "RIGHT") remotePaddle?.y = y } else { if (assignedSide == "LEFT") remotePaddle?.y = y else localPaddle?.y = y } }
-                    else if (message.startsWith("PONG_BALL:")) { val c = message.substring(10).split(","); ball?.x = c[0].toFloat() * screenWidth; ball?.y = c[1].toFloat() * screenHeight; ball?.visibility = View.VISIBLE }
-                    else if (message.startsWith("PONG_SCORE:")) { val c = message.substring(11).split(","); localPongScore = c[0].toInt(); remotePongScore = c[1].toInt(); updatePongScoreUI() }
-                    else if (message.startsWith("ASSIGN_SIDE:")) { this@MainActivity.assignedSide = message.substring(12); updateUIForRole() }
-                } catch (e: Exception) {}
+                    while (!Thread.currentThread().isInterrupted) {
+                        val data = writeQueue.take()
+                        mmOutStream.write(data)
+                        mmOutStream.flush()
+                    }
+                } catch (e: Exception) { }
+            }
+            writerThread.start()
+
+            val buffer = ByteArray(1024); var bytes: Int
+            while (true) {
+                bytes = try { mmInStream.read(buffer) } catch (e: IOException) {
+                    synchronized(connectedThreads) { connectedThreads.remove(this) }
+                    writerThread.interrupt()
+                    break
+                }
+                if (bytes <= 0) break
+                val rawMessage = String(buffer, 0, bytes); val messages = rawMessage.split(";")
+                for (message in messages) {
+                    if (message.isEmpty()) continue
+                    processReceivedMessage(message, this)
+                    if (isServer) {
+                        if (message.startsWith("PONG_PADDLE:") || message.startsWith("KART_STEER:")) continue
+                        val relayMsg = "$message;"; val msgBytes = relayMsg.toByteArray()
+                        synchronized(connectedThreads) { for (thread in connectedThreads) { if (thread != this as ThreadInterface) thread.write(msgBytes) } }
+                    }
+                }
             }
         }
-        fun write(b: ByteArray) { writeQueue.offer(b) }
-        fun cancel() { try { mmSocket.close(); this.interrupt() } catch (e: IOException) { } }
+        override fun write(b: ByteArray) { writeQueue.offer(b) }
+        override fun cancel() { try { socket.close(); this.interrupt() } catch (e: IOException) { } }
     }
 
     private fun showGameRequestDialog(gameName: String) {
@@ -1269,7 +1566,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun broadcast(message: String) { 
         if (isSinglePlayer) return
         val b = message.toByteArray()
-        synchronized(connectedThreads) { for (thread in connectedThreads) thread.write(b) } 
+        var sent = false
+        synchronized(connectedThreads) { 
+            for (thread in connectedThreads) {
+                thread.write(b)
+                sent = true
+            }
+        } 
+        if (!sent) {
+            Toast.makeText(this, "Nessun dispositivo connesso! Tocca un dispositivo nella lista.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun showGameOverSnake(won: Boolean, reason: String? = null) {
@@ -1309,7 +1615,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    override fun onPause() { super.onPause(); sensorManager.unregisterListener(this) }
+    override fun onPause() { 
+        super.onPause()
+        sensorManager.unregisterListener(this)
+        try { unregisterReceiver(wifiReceiver) } catch (e: Exception) {}
+    }
+    
+    override fun onResume() {
+        super.onResume()
+        registerReceiver(wifiReceiver, wifiIntentFilter)
+    }
+
     override fun onDestroy() { super.onDestroy(); stopGameLoop(); synchronized(connectedThreads) { for (thread in connectedThreads) thread.cancel() }; sensorManager.unregisterListener(this) }
 
     inner class ChessView(context: Context) : View(context) {

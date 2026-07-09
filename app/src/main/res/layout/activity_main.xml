@@ -52,6 +52,14 @@
             android:focusable="false">
 
             <Button
+                android:id="@+id/btnSearch"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:text="Cerca"
+                android:nextFocusUp="@+id/deviceList" />
+
+            <Button
                 android:id="@+id/btnExit"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
