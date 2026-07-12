@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -207,12 +208,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var currentTurnColor: String = "WHITE"
     private var selectedRow: Int = -1
     private var selectedCol: Int = -1
+    private var chessCursorRow: Int = 0
+    private var chessCursorCol: Int = 0
     private var chessStatusTextView: TextView? = null
     private val whiteCaptured = mutableListOf<String>()
     private val blackCaptured = mutableListOf<String>()
     private var isChessGameOver = false
     private var serverWasWhiteLastTime = false
     private var chessDifficulty = 1 // 0: Facile, 1: Medio, 2: Difficile, 3: Avanzato (Minimax)
+    private val chessMoves = mutableListOf<String>()
 
     // Special moves state
     private var whiteKingMoved = false
@@ -279,6 +283,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Blocca la rotazione in verticale solo sugli smartphone (non su Android TV)
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+
         setContentView(R.layout.activity_main)
 
         wifiP2pManager = getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
@@ -294,11 +304,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         findViewById<Button>(R.id.btnExit).setOnClickListener {
             finishAndRemoveTask()
             exitProcess(0)
-        }
-
-        findViewById<Button>(R.id.btnSearch).setOnClickListener {
-            if (isSinglePlayer) return@setOnClickListener
-            if (isWifiMode) setupWifiP2p() else setupBluetooth()
         }
 
         setupGameButtons()
@@ -331,9 +336,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                Toast.makeText(this@MainActivity, "Usa il tasto ESCI per chiudere l'app", Toast.LENGTH_SHORT).show()
+                if (currentGame == "Scacchi" && chessMoves.isNotEmpty()) {
+                    showShareGameDialog()
+                } else if (currentGame != null) {
+                    bottomBar.visibility = View.VISIBLE
+                    findViewById<Button>(R.id.btnExit).requestFocus()
+                } else {
+                    Toast.makeText(this@MainActivity, "Usa il tasto ESCI per chiudere l'app", Toast.LENGTH_SHORT).show()
+                }
             }
         })
+    }
+
+    private fun showShareGameDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Condividi Partita")
+            .setMessage("Vuoi condividere la cronologia delle mosse di questa partita?")
+            .setPositiveButton("Sì") { _, _ -> shareChessGame() }
+            .setNegativeButton("No") { _, _ -> clearAllGameViews(); currentGame = null }
+            .show()
+    }
+
+    private fun shareChessGame() {
+        val timestamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())
+        val content = "Partita Scacchi - $timestamp\n\n" + chessMoves.joinToString("\n")
+        
+        val sendIntent = android.content.Intent().apply {
+            action = android.content.Intent.ACTION_SEND
+            putExtra(android.content.Intent.EXTRA_TEXT, content)
+            type = "text/plain"
+        }
+
+        val shareIntent = android.content.Intent.createChooser(sendIntent, "Condividi partita tramite...")
+        startActivity(shareIntent)
+
+        clearAllGameViews()
+        currentGame = null
     }
 
     private fun setupSelectionUI() {
@@ -574,6 +612,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (currentGame != null && bottomBar.visibility == View.VISIBLE) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                bottomBar.visibility = View.GONE
+                return true
+            }
+            return super.onKeyDown(keyCode, event)
+        }
         if (currentGame == "Snake") {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> { if (localDirection != Direction.DOWN) localDirection = Direction.UP; return true }
@@ -592,11 +637,80 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     return true
                 }
             }
+        } else if (currentGame == "Scacchi") {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (playerColor == "WHITE") chessCursorRow = (chessCursorRow - 1 + 8) % 8
+                    else chessCursorRow = (chessCursorRow + 1) % 8
+                    chessView?.invalidate()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (playerColor == "WHITE") chessCursorRow = (chessCursorRow + 1) % 8
+                    else chessCursorRow = (chessCursorRow - 1 + 8) % 8
+                    chessView?.invalidate()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (playerColor == "WHITE") chessCursorCol = (chessCursorCol - 1 + 8) % 8
+                    else chessCursorCol = (chessCursorCol + 1) % 8
+                    chessView?.invalidate()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (playerColor == "WHITE") chessCursorCol = (chessCursorCol + 1) % 8
+                    else chessCursorCol = (chessCursorCol - 1 + 8) % 8
+                    chessView?.invalidate()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    handleChessSelection(chessCursorRow, chessCursorCol)
+                    return true
+                }
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun handleChessSelection(row: Int, col: Int) {
+        if (isChessGameOver || playerColor != currentTurnColor || animProgress < 1f) return
+
+        if (selectedRow == -1) {
+            val piece = chessBoard[row][col]
+            if (piece != null && piece.startsWith(if (playerColor == "WHITE") "W" else "B")) {
+                selectedRow = row
+                selectedCol = col
+                chessView?.invalidate()
+            }
+        } else {
+            if (row == selectedRow && col == selectedCol) {
+                selectedRow = -1
+                selectedCol = -1
+            } else {
+                if (isValidChessMove(selectedRow, selectedCol, row, col)) {
+                    broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$row,$col;")
+                    moveChessPiece(selectedRow, selectedCol, row, col, animate = false)
+                    selectedRow = -1
+                    selectedCol = -1
+                } else {
+                    val piece = chessBoard[row][col]
+                    if (piece != null && piece.startsWith(if (playerColor == "WHITE") "W" else "B")) {
+                        selectedRow = row
+                        selectedCol = col
+                    } else {
+                        selectedRow = -1
+                        selectedCol = -1
+                    }
+                }
+            }
+            chessView?.invalidate()
+        }
+    }
+
     private fun handleTouch(event: MotionEvent) {
+        if (currentGame != null && bottomBar.visibility == View.VISIBLE) {
+            bottomBar.visibility = View.GONE
+        }
         if (currentGame == null || currentGame == "Pallina") {
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
                 val myColor = if (isServer) Color.RED else Color.BLUE
@@ -683,6 +797,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 ""
             }
             chessStatusTextView?.text = status
+            
+            if (screenWidth > screenHeight) {
+                val boardSize = screenHeight.toFloat()
+                val offsetX = (screenWidth - boardSize) / 2
+                chessStatusTextView?.layoutParams = ViewGroup.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                chessStatusTextView?.x = 0f
+                chessStatusTextView?.y = screenHeight / 2f - 100f
+                chessStatusTextView?.gravity = Gravity.CENTER
+            } else {
+                chessStatusTextView?.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                chessStatusTextView?.x = 0f
+                chessStatusTextView?.y = 10f
+                chessStatusTextView?.gravity = Gravity.CENTER
+            }
+
             chessStatusTextView?.setTextColor(if (isMate || isCheck) Color.RED else Color.BLACK)
             if (isMate || isCheck) {
                 chessStatusTextView?.textSize = 28f
@@ -834,8 +963,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             
             val capList = if (target.startsWith("W")) whiteCaptured else blackCaptured
             val capSize = cSize * 0.6f
-            animCapturedTargetX = offX + (capList.size % 8) * capSize
-            animCapturedTargetY = offY + bSize + 50f + (if (target.startsWith("W")) 0 else 1) * capSize * 2.5f + (capList.size / 8) * capSize
+            
+            if (screenWidth > screenHeight) {
+                val capX = offX + bSize + 20f
+                animCapturedTargetX = capX + (capList.size % 3) * capSize
+                val startY = if (target.startsWith("W")) offY else offY + bSize / 2f
+                animCapturedTargetY = startY + (capList.size / 3) * capSize
+            } else {
+                animCapturedTargetX = offX + (capList.size % 8) * capSize
+                animCapturedTargetY = offY + bSize + 50f + (if (target.startsWith("W")) 0 else 1) * capSize * 2.5f + (capList.size / 8) * capSize
+            }
             
             animCapturedProgress = 0f
             capturedAnimStartTime = System.currentTimeMillis()
@@ -919,6 +1056,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         chessBoard[toR][toC] = finalPiece
+        
+        val moveNotation = "${'a' + fromC}${8 - fromR} -> ${'a' + toC}${8 - toR} ($piece)"
+        chessMoves.add(moveNotation)
+
         enPassantSquare = if (finalPiece.endsWith("PAWN") && abs(toR - fromR) == 2) Pair((fromR + toR) / 2, fromC) else null
         
         if (finalPiece == "W_KING") whiteKingMoved = true
@@ -1167,6 +1308,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 remoteSnake[0].x = if (isServer) centerX + 200f else centerX - 200f
                 remoteSnake[0].y = centerY
                 
+                bottomBar.visibility = View.GONE
                 startGameLoop()
             }
         }
@@ -1223,6 +1365,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 mainLayout.addView(ball)
                 gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+                bottomBar.visibility = View.GONE
                 startGameLoop()
             }
         }
@@ -1251,8 +1394,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun proceedWithStartChessGame() {
         runOnUiThread {
             stopGameLoop(); currentGame = "Scacchi"; clearAllGameViews()
+            mainLayout.setBackgroundResource(R.drawable.legno)
             initChessBoard()
+            chessMoves.clear()
             currentTurnColor = "WHITE"
+            chessCursorRow = if (playerColor == "WHITE") 6 else 1
+            chessCursorCol = 4
             whiteCaptured.clear(); blackCaptured.clear()
             whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
             blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
@@ -1266,7 +1413,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 screenHeight = mainLayout.height
                 
                 chessStatusTextView = TextView(this).apply {
-                    setTextColor(Color.BLACK); textSize = 20f; gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
                     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     setPadding(20, 10, 20, 10)
                     y = 10f
@@ -1278,6 +1425,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 mainLayout.addView(chessView)
+                bottomBar.visibility = View.GONE
                 startGameLoop()
             }
         }
@@ -1421,6 +1569,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 mainLayout.addView(naviView)
+                bottomBar.visibility = View.GONE
             }
         }
     }
@@ -1547,6 +1696,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 screenWidth = mainLayout.width
                 screenHeight = mainLayout.height
                 mainLayout.setBackgroundColor(Color.WHITE)
+                bottomBar.visibility = View.GONE
             }
         }
     }
@@ -1864,6 +2014,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onDestroy() { super.onDestroy(); stopGameLoop(); synchronized(connectedThreads) { for (thread in connectedThreads) thread.cancel() }; sensorManager.unregisterListener(this) }
 
     inner class ChessView(context: Context) : View(context) {
+        private val pieceDrawables = mapOf(
+            "W_KING" to context.getDrawable(R.drawable.wk),
+            "W_QUEEN" to context.getDrawable(R.drawable.wq),
+            "W_ROOK" to context.getDrawable(R.drawable.wr),
+            "W_BISHOP" to context.getDrawable(R.drawable.wb),
+            "W_KNIGHT" to context.getDrawable(R.drawable.wn),
+            "W_PAWN" to context.getDrawable(R.drawable.wp),
+            "B_KING" to context.getDrawable(R.drawable.bk),
+            "B_QUEEN" to context.getDrawable(R.drawable.bq),
+            "B_ROOK" to context.getDrawable(R.drawable.br),
+            "B_BISHOP" to context.getDrawable(R.drawable.bb),
+            "B_KNIGHT" to context.getDrawable(R.drawable.bn),
+            "B_PAWN" to context.getDrawable(R.drawable.bp)
+        )
         private val paint = Paint().apply {
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
@@ -1890,10 +2054,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Disegna scacchiera
             for (row in 0 until 8) {
                 for (col in 0 until 8) {
+                    val actualRow = if (playerColor == "BLACK") 7 - row else row
+                    val actualCol = if (playerColor == "BLACK") 7 - col else col
+
                     paint.color = if ((row + col) % 2 == 0) colorLight else colorDark
+                    
+                    // Evidenzia casella selezionata
+                    if (actualRow == selectedRow && actualCol == selectedCol) {
+                        paint.color = Color.YELLOW
+                    }
+                    
                     val left = offsetX + col * cellSize
                     val top = offsetY + row * cellSize
                     canvas.drawRect(left, top, left + cellSize, top + cellSize, paint)
+
+                    // Disegna bordo cursore
+                    if (actualRow == chessCursorRow && actualCol == chessCursorCol) {
+                        val oldStyle = paint.style
+                        val oldStroke = paint.strokeWidth
+                        val oldColor = paint.color
+                        
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 8f
+                        paint.color = Color.CYAN
+                        canvas.drawRect(left + 4, top + 4, left + cellSize - 4, top + cellSize - 4, paint)
+                        
+                        paint.style = oldStyle
+                        paint.strokeWidth = oldStroke
+                        paint.color = oldColor
+                    }
                 }
             }
 
@@ -1940,37 +2129,58 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 drawPiece(canvas, animatingCapturedPiece!!, curX, curY, cellSize)
             }
 
-            // Disegna pezzi catturati (sotto la scacchiera)
-            val capturedY = offsetY + boardSize + 50f
-            val capturedSize = cellSize * 0.6f
-            
-            // Bianchi catturati
-            whiteCaptured.forEachIndexed { i, p ->
-                drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, capturedY + (i / 8) * capturedSize, capturedSize)
-            }
-            // Neri catturati
-            val blackCapturedY = capturedY + capturedSize * 2.5f
-            blackCaptured.forEachIndexed { i, p ->
-                drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, blackCapturedY + (i / 8) * capturedSize, capturedSize)
+            // Disegna pezzi catturati (sotto la scacchiera o a destra in orizzontale)
+            if (w > h) {
+                val capX = offsetX + boardSize + 20f
+                val capSize = cellSize * 0.6f
+                
+                // Bianchi catturati (in alto a destra)
+                whiteCaptured.forEachIndexed { i, p ->
+                    drawPiece(canvas, p, capX + (i % 3) * capSize, offsetY + (i / 3) * capSize, capSize)
+                }
+                // Neri catturati (in basso a destra)
+                val blackCapturedStartY = offsetY + boardSize / 2f
+                blackCaptured.forEachIndexed { i, p ->
+                    drawPiece(canvas, p, capX + (i % 3) * capSize, blackCapturedStartY + (i / 3) * capSize, capSize)
+                }
+            } else {
+                val capturedY = offsetY + boardSize + 50f
+                val capturedSize = cellSize * 0.6f
+                
+                // Bianchi catturati
+                whiteCaptured.forEachIndexed { i, p ->
+                    drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, capturedY + (i / 8) * capturedSize, capturedSize)
+                }
+                // Neri catturati
+                val blackCapturedY = capturedY + capturedSize * 2.5f
+                blackCaptured.forEachIndexed { i, p ->
+                    drawPiece(canvas, p, offsetX + (i % 8) * capturedSize, blackCapturedY + (i / 8) * capturedSize, capturedSize)
+                }
             }
         }
 
         private fun drawPiece(canvas: Canvas, piece: String, x: Float, y: Float, size: Float) {
-            val pieceChar = piecesMap[piece] ?: ""
-            paint.textSize = size * 0.8f
-            val centerX = x + size / 2
-            val centerY = y + size / 2 - (paint.descent() + paint.ascent()) / 2
-            
-            paint.color = if (piece.startsWith("W")) Color.WHITE else Color.BLACK
-            paint.style = Paint.Style.FILL
-            canvas.drawText(pieceChar, centerX, centerY, paint)
-            
-            if (piece.startsWith("W")) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 2f
-                paint.color = Color.BLACK
-                canvas.drawText(pieceChar, centerX, centerY, paint)
+            val drawable = pieceDrawables[piece]
+            if (drawable != null) {
+                drawable.setBounds(x.toInt(), y.toInt(), (x + size).toInt(), (y + size).toInt())
+                drawable.draw(canvas)
+            } else {
+                val pieceChar = piecesMap[piece] ?: ""
+                paint.textSize = size * 0.8f
+                val centerX = x + size / 2
+                val centerY = y + size / 2 - (paint.descent() + paint.ascent()) / 2
+                
+                paint.color = if (piece.startsWith("W")) Color.WHITE else Color.BLACK
                 paint.style = Paint.Style.FILL
+                canvas.drawText(pieceChar, centerX, centerY, paint)
+                
+                if (piece.startsWith("W")) {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2f
+                    paint.color = Color.BLACK
+                    canvas.drawText(pieceChar, centerX, centerY, paint)
+                    paint.style = Paint.Style.FILL
+                }
             }
         }
     }
