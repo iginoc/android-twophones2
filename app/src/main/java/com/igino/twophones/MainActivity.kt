@@ -337,6 +337,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (currentGame == "Scacchi" && chessMoves.isNotEmpty()) {
+                    saveChessGameToDownloads()
                     showShareGameDialog()
                 } else if (currentGame != null) {
                     bottomBar.visibility = View.VISIBLE
@@ -372,6 +373,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         clearAllGameViews()
         currentGame = null
+    }
+
+    private fun saveChessGameToDownloads() {
+        val timestamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())
+        val fileName = "scacchi_$timestamp.txt"
+        val content = "Partita Scacchi - $timestamp\n\n" + chessMoves.joinToString("\n")
+        
+        try {
+            val downloadDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            if (!downloadDir.exists()) downloadDir.mkdirs()
+            val file = java.io.File(downloadDir, fileName)
+            file.writeText(content)
+            android.media.MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), null, null)
+            Toast.makeText(this, "Partita salvata in Download", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            // Backup in app-specific directory if public downloads fails
+            try {
+                val backupFile = java.io.File(getExternalFilesDir(null), fileName)
+                backupFile.writeText(content)
+            } catch (e2: Exception) {}
+        }
     }
 
     private fun setupSelectionUI() {
@@ -687,9 +709,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 selectedRow = -1
                 selectedCol = -1
             } else {
-                if (isValidChessMove(selectedRow, selectedCol, row, col)) {
+                if (isValidChessMove(selectedRow, selectedCol, row, col, chessBoard)) {
                     broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$row,$col;")
-                    moveChessPiece(selectedRow, selectedCol, row, col, animate = false)
+                    moveChessPiece(selectedRow, selectedCol, row, col, animate = true)
                     selectedRow = -1
                     selectedCol = -1
                 } else {
@@ -767,9 +789,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (isDragging) {
                     isDragging = false
                     if (col in 0..7 && row in 0..7 && (actualRow != selectedRow || actualCol != selectedCol)) {
-                        if (isValidChessMove(selectedRow, selectedCol, actualRow, actualCol)) {
+                        if (isValidChessMove(selectedRow, selectedCol, actualRow, actualCol, chessBoard)) {
                             broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$actualRow,$actualCol;")
-                            moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = false)
+                            moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = true)
                         }
                     }
                     selectedRow = -1
@@ -857,33 +879,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val piece = chessBoard[r][c]
             if (piece != null && piece.startsWith(if (color == "WHITE") "W" else "B")) {
                 for (tr in 0..7) for (tc in 0..7) {
-                    if (isValidChessMove(r, c, tr, tc)) return false
+                    if (isValidChessMove(r, c, tr, tc, chessBoard)) return false
                 }
             }
         }
         return true
     }
 
-    private fun isValidChessMove(fromR: Int, fromC: Int, toR: Int, toC: Int): Boolean {
-        if (!isValidBasicMove(fromR, fromC, toR, toC, chessBoard)) return false
+    private fun isValidChessMove(fromR: Int, fromC: Int, toR: Int, toC: Int, board: Array<Array<String?>>): Boolean {
+        if (!isValidBasicMove(fromR, fromC, toR, toC, board)) return false
         
-        val piece = chessBoard[fromR][fromC] ?: return false
-        val target = chessBoard[toR][toC]
+        val piece = board[fromR][fromC] ?: return false
+        val target = board[toR][toC]
         val color = if (piece.startsWith("W")) "WHITE" else "BLACK"
         
         var epCaptured: String? = null
         var epR = -1
         if (piece.endsWith("PAWN") && target == null && fromC != toC) {
             epR = if (piece.startsWith("W")) 3 else 4
-            epCaptured = chessBoard[epR][toC]
-            chessBoard[epR][toC] = null
+            epCaptured = board[epR][toC]
+            board[epR][toC] = null
         }
 
-        chessBoard[toR][toC] = piece; chessBoard[fromR][fromC] = null
-        val inCheck = isKingInCheck(color, chessBoard)
+        board[toR][toC] = piece; board[fromR][fromC] = null
+        val inCheck = isKingInCheck(color, board)
         
-        chessBoard[fromR][fromC] = piece; chessBoard[toR][toC] = target
-        if (epCaptured != null) chessBoard[epR][toC] = epCaptured
+        board[fromR][fromC] = piece; board[toR][toC] = target
+        if (epCaptured != null) board[epR][toC] = epCaptured
         
         return !inCheck
     }
@@ -1076,30 +1098,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun getBestMoveMinimax(depth: Int): Pair<Pair<Int, Int>, Pair<Int, Int>> {
-        val moves = getAllLegalMoves("BLACK", chessBoard)
+        val boardCopy = deepCopyBoard(chessBoard)
+        val moves = getAllLegalMoves("BLACK", boardCopy).shuffled()
         var bestMove: Pair<Pair<Int, Int>, Pair<Int, Int>>? = null
         var bestValue = Double.NEGATIVE_INFINITY
 
         for (move in moves) {
-            val originalFrom = chessBoard[move.first.first][move.first.second]
-            val originalTo = chessBoard[move.second.first][move.second.second]
+            val fromP = boardCopy[move.first.first][move.first.second]
+            val toP = boardCopy[move.second.first][move.second.second]
             
-            // Applica mossa
-            chessBoard[move.second.first][move.second.second] = originalFrom
-            chessBoard[move.first.first][move.first.second] = null
+            boardCopy[move.second.first][move.second.second] = fromP
+            boardCopy[move.first.first][move.first.second] = null
             
-            val boardValue = minimax(depth - 1, chessBoard, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, false)
+            val boardValue = minimax(depth - 1, boardCopy, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, false)
             
-            // Ripristina
-            chessBoard[move.first.first][move.first.second] = originalFrom
-            chessBoard[move.second.first][move.second.second] = originalTo
+            boardCopy[move.first.first][move.first.second] = fromP
+            boardCopy[move.second.first][move.second.second] = toP
             
-            if (boardValue >= bestValue) {
+            if (boardValue > bestValue) {
                 bestValue = boardValue
                 bestMove = move
             }
         }
         return bestMove ?: moves.random()
+    }
+
+    private fun deepCopyBoard(original: Array<Array<String?>>): Array<Array<String?>> {
+        return Array(8) { r -> Array(8) { c -> original[r][c] } }
     }
 
     private fun minimax(depth: Int, board: Array<Array<String?>>, alpha: Double, beta: Double, isMaximizing: Boolean): Double {
@@ -1149,13 +1174,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun evaluateBoard(board: Array<Array<String?>>): Double {
         var total = 0.0
+        
+        // Piece-Square Tables (Basic)
+        val pawnPST = arrayOf(
+            intArrayOf(0,  0,  0,  0,  0,  0,  0,  0),
+            intArrayOf(50, 50, 50, 50, 50, 50, 50, 50),
+            intArrayOf(10, 10, 20, 30, 30, 20, 10, 10),
+            intArrayOf(5,  5, 10, 25, 25, 10,  5,  5),
+            intArrayOf(0,  0,  0, 20, 20,  0,  0,  0),
+            intArrayOf(5, -5,-10,  0,  0,-10, -5,  5),
+            intArrayOf(5, 10, 10,-20,-20, 10, 10,  5),
+            intArrayOf(0,  0,  0,  0,  0,  0,  0,  0)
+        )
+        
+        val knightPST = arrayOf(
+            intArrayOf(-50,-40,-30,-30,-30,-30,-40,-50),
+            intArrayOf(-40,-20,  0,  0,  0,  0,-20,-40),
+            intArrayOf(-30,  0, 10, 15, 15, 10,  0,-30),
+            intArrayOf(-30,  5, 15, 20, 20, 15,  5,-30),
+            intArrayOf(-30,  0, 15, 20, 20, 15,  0,-30),
+            intArrayOf(-30,  5, 10, 15, 15, 10,  5,-30),
+            intArrayOf(-40,-20,  0,  5,  5,  0,-20,-40),
+            intArrayOf(-50,-40,-30,-30,-30,-30,-40,-50)
+        )
+
         for (r in 0..7) {
             for (c in 0..7) {
                 val p = board[r][c] ?: continue
-                val value = when (p.substring(2)) {
-                    "PAWN" -> 10.0; "KNIGHT" -> 30.0; "BISHOP" -> 30.0; "ROOK" -> 50.0; "QUEEN" -> 90.0; "KING" -> 900.0; else -> 0.0
+                val type = p.substring(2)
+                val isWhite = p.startsWith("W")
+                
+                var value = when (type) {
+                    "PAWN" -> 100.0 + (if (isWhite) pawnPST[r][c] else pawnPST[7-r][c])
+                    "KNIGHT" -> 320.0 + (if (isWhite) knightPST[r][c] else knightPST[7-r][c])
+                    "BISHOP" -> 330.0
+                    "ROOK" -> 500.0
+                    "QUEEN" -> 900.0
+                    "KING" -> 20000.0
+                    else -> 0.0
                 }
-                if (p.startsWith("W")) total += value else total -= value
+                
+                if (isWhite) total += value else total -= value
             }
         }
         return total
@@ -1169,7 +1228,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (p != null && p.startsWith(if (color == "WHITE") "W" else "B")) {
                     for (tr in 0..7) {
                         for (tc in 0..7) {
-                            if (isValidChessMove(r, c, tr, tc)) legalMoves.add(Pair(Pair(r, c), Pair(tr, tc)))
+                            if (isValidChessMove(r, c, tr, tc, board)) legalMoves.add(Pair(Pair(r, c), Pair(tr, tc)))
                         }
                     }
                 }
@@ -1179,41 +1238,46 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun makeAiMove() {
-        val moves = getAllLegalMoves("BLACK", chessBoard)
-        if (moves.isEmpty()) return
+        Thread {
+            val boardSnap = deepCopyBoard(chessBoard)
+            val moves = getAllLegalMoves("BLACK", boardSnap)
+            if (moves.isEmpty()) return@Thread
 
-        val finalMove = when (chessDifficulty) {
-            0 -> moves.random()
-            3 -> getBestMoveMinimax(3)
-            else -> {
-                val scoredMoves = moves.map { move ->
-                    val from = move.first; val to = move.second
-                    var score = 0
-                    val target = chessBoard[to.first][to.second]
-                    if (target != null) {
-                        score += when (target.substring(2)) {
-                            "PAWN" -> 10; "KNIGHT" -> 30; "BISHOP" -> 30; "ROOK" -> 50; "QUEEN" -> 90; "KING" -> 900; else -> 0
+            val finalMove = when (chessDifficulty) {
+                0 -> moves.random()
+                3 -> getBestMoveMinimax(3)
+                else -> {
+                    val scoredMoves = moves.map { move ->
+                        val from = move.first; val to = move.second
+                        var score = 0
+                        val target = boardSnap[to.first][to.second]
+                        if (target != null) {
+                            score += when (target.substring(2)) {
+                                "PAWN" -> 10; "KNIGHT" -> 30; "BISHOP" -> 30; "ROOK" -> 50; "QUEEN" -> 90; "KING" -> 900; else -> 0
+                            }
                         }
+                        if (chessDifficulty == 2) {
+                            score += to.first
+                            val tempP = boardSnap[from.first][from.second]; val oldT = boardSnap[to.first][to.second]
+                            boardSnap[to.first][to.second] = tempP; boardSnap[from.first][from.second] = null
+                            if (isKingInCheck("WHITE", boardSnap)) score += 15
+                            boardSnap[from.first][from.second] = tempP; boardSnap[to.first][to.second] = oldT
+                        }
+                        move to score
                     }
-                    if (chessDifficulty == 2) {
-                        score += to.first
-                        val tempP = chessBoard[from.first][from.second]; val oldT = chessBoard[to.first][to.second]
-                        chessBoard[to.first][to.second] = tempP; chessBoard[from.first][from.second] = null
-                        if (isKingInCheck("WHITE", chessBoard)) score += 15
-                        chessBoard[from.first][from.second] = tempP; chessBoard[to.first][to.second] = oldT
-                    }
-                    move to score
+                    val maxS = scoredMoves.maxOf { it.second }
+                    scoredMoves.filter { it.second == maxS }.map { it.first }.random()
                 }
-                val maxS = scoredMoves.maxOf { it.second }
-                scoredMoves.filter { it.second == maxS }.map { it.first }.random()
             }
-        }
 
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (currentGame == "Scacchi" && isSinglePlayer && currentTurnColor == "BLACK") {
-                moveChessPiece(finalMove.first.first, finalMove.first.second, finalMove.second.first, finalMove.second.second, animate = true)
+            runOnUiThread {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (currentGame == "Scacchi" && isSinglePlayer && currentTurnColor == "BLACK") {
+                        moveChessPiece(finalMove.first.first, finalMove.first.second, finalMove.second.first, finalMove.second.second, animate = true)
+                    }
+                }, 500)
             }
-        }, 1000)
+        }.start()
     }
 
     private fun createDot(x: Float, y: Float, color: Int) {
