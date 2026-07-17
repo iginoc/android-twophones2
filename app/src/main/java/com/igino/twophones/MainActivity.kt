@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var shipIdToSize = mutableMapOf<Int, Int>()
     private var myShots = Array(10) { IntArray(10) }
     private var opponentShots = Array(10) { IntArray(10) }
+    private var computerShips = Array(10) { IntArray(10) } // For single player
+    private var computerShipIdToSize = mutableMapOf<Int, Int>()
     private var opponentSunkShips = mutableListOf<Int>() // Taglie delle navi affondate dall'avversario
     private var sunkShipsRects = mutableListOf<Rect>() // Coordinate delle navi affondate sul tabellone grande
     private var isNaviPlacing = true
@@ -791,7 +793,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (col in 0..7 && row in 0..7 && (actualRow != selectedRow || actualCol != selectedCol)) {
                         if (isValidChessMove(selectedRow, selectedCol, actualRow, actualCol, chessBoard)) {
                             broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$actualRow,$actualCol;")
-                            moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = true)
+                            moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = false)
                         }
                     }
                     selectedRow = -1
@@ -1595,12 +1597,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             shipIdToSize.clear()
             myShots = Array(10) { IntArray(10) }
             opponentShots = Array(10) { IntArray(10) }
+            computerShips = Array(10) { IntArray(10) }
+            computerShipIdToSize.clear()
             opponentSunkShips.clear()
             sunkShipsRects.clear()
             isNaviPlacing = true
             currentShipIndex = 0
             isHorizontal = true
             isNaviMyTurn = isServer
+
+            if (isSinglePlayer) {
+                placeComputerShips()
+            }
             
             mainLayout.post {
                 screenWidth = mainLayout.width
@@ -1660,10 +1668,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (event.action != MotionEvent.ACTION_UP) return
         val w = naviView?.width?.toFloat() ?: 0f
         val h = naviView?.height?.toFloat() ?: 0f
-        val boardSize = (if (w < h) w else h) * 0.9f
+        val boardSize = (if (w < h) w else h) * 0.85f
         val cellSize = boardSize / 10
         val offsetX = (w - boardSize) / 2
-        val offsetY = (h - boardSize) / 2
+        val offsetY = (h - boardSize) / 2 + 100f
 
         val col = ((event.x - offsetX) / cellSize).toInt()
         val row = ((event.y - offsetY) / cellSize).toInt()
@@ -1672,12 +1680,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (isNaviPlacing) {
                 if (currentShipIndex < shipSizes.size) {
                     val size = shipSizes[currentShipIndex]
-                    if (canPlaceShip(row, col, size, isHorizontal)) {
-                        placeShip(row, col, size, isHorizontal)
+                    if (canPlaceShip(row, col, size, isHorizontal, myShips)) {
+                        placeShip(row, col, size, isHorizontal, myShips, shipIdToSize, currentShipIndex)
                         currentShipIndex++
                         if (currentShipIndex >= shipSizes.size) {
                             isNaviPlacing = false
                             Toast.makeText(this, "Navi piazzate! Inizio battaglia.", Toast.LENGTH_SHORT).show()
+                            if (isSinglePlayer && !isNaviMyTurn) {
+                                Handler(Looper.getMainLooper()).postDelayed({ makeNaviAiMove() }, 1000)
+                            }
                         }
                         updateNaviStatus()
                         naviView?.invalidate()
@@ -1687,48 +1698,114 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             } else if (isNaviMyTurn) {
                 if (myShots[row][col] == 0) {
-                    broadcast("NAVI_ATTACK:$row,$col;")
+                    if (isSinglePlayer) {
+                        val shipId = computerShips[row][col]
+                        val hit = shipId > 0
+                        myShots[row][col] = if (hit) 1 else 2
+                        
+                        if (hit) {
+                            if (isShipSunk(shipId, computerShips, myShots)) {
+                                val sunkSize = computerShipIdToSize[shipId] ?: 0
+                                opponentSunkShips.add(sunkSize)
+                                getShipRect(shipId, computerShips)?.let { sunkShipsRects.add(it) }
+                                Toast.makeText(this, "AFFONDATA! Nave da $sunkSize", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        
+                        isNaviMyTurn = false
+                        updateNaviStatus()
+                        naviView?.invalidate()
+                        
+                        if (hit && checkNaviGameOver(computerShips, myShots)) {
+                            showGameOverNavi(true)
+                        } else {
+                            Handler(Looper.getMainLooper()).postDelayed({ makeNaviAiMove() }, 1000)
+                        }
+                    } else {
+                        broadcast("NAVI_ATTACK:$row,$col;")
+                    }
                 }
             }
         }
     }
 
-    private fun canPlaceShip(r: Int, c: Int, size: Int, horizontal: Boolean): Boolean {
+    private fun placeComputerShips() {
+        var shipIdx = 0
+        while (shipIdx < shipSizes.size) {
+            val size = shipSizes[shipIdx]
+            val r = (0..9).random()
+            val c = (0..9).random()
+            val horiz = (0..1).random() == 0
+            if (canPlaceShip(r, c, size, horiz, computerShips)) {
+                placeShip(r, c, size, horiz, computerShips, computerShipIdToSize, shipIdx)
+                shipIdx++
+            }
+        }
+    }
+
+    private fun makeNaviAiMove() {
+        if (currentGame != "Navi" || !isSinglePlayer) return
+        
+        var r: Int
+        var c: Int
+        do {
+            r = (0..9).random()
+            c = (0..9).random()
+        } while (opponentShots[r][c] != 0)
+
+        val shipId = myShips[r][c]
+        val hit = shipId > 0
+        opponentShots[r][c] = if (hit) 1 else 2
+        
+        isNaviMyTurn = true
+        updateNaviStatus()
+        naviView?.invalidate()
+        
+        if (hit && checkNaviGameOver(myShips, opponentShots)) {
+            showGameOverNavi(false)
+        }
+    }
+
+    private fun canPlaceShip(r: Int, c: Int, size: Int, horizontal: Boolean, board: Array<IntArray>): Boolean {
         if (horizontal) {
             if (c + size > 10) return false
-            for (i in 0 until size) if (myShips[r][c + i] > 0) return false
+            for (i in 0 until size) if (board[r][c + i] > 0) return false
         } else {
             if (r + size > 10) return false
-            for (i in 0 until size) if (myShips[r + i][c] > 0) return false
+            for (i in 0 until size) if (board[r + i][c] > 0) return false
         }
         return true
     }
 
-    private fun placeShip(r: Int, c: Int, size: Int, horizontal: Boolean) {
-        val shipId = currentShipIndex + 1
-        shipIdToSize[shipId] = size
+    private fun placeShip(r: Int, c: Int, size: Int, horizontal: Boolean, board: Array<IntArray>, idMap: MutableMap<Int, Int>, shipIdx: Int) {
+        val shipId = shipIdx + 1
+        idMap[shipId] = size
         if (horizontal) {
-            for (i in 0 until size) myShips[r][c + i] = shipId
+            for (i in 0 until size) board[r][c + i] = shipId
         } else {
-            for (i in 0 until size) myShips[r + i][c] = shipId
+            for (i in 0 until size) board[r + i][c] = shipId
         }
     }
 
-    private fun isShipSunk(shipId: Int): Boolean {
+    private fun isShipSunk(shipId: Int, board: Array<IntArray>, shots: Array<IntArray>): Boolean {
         for (r in 0..9) {
             for (c in 0..9) {
-                if (myShips[r][c] == shipId && opponentShots[r][c] != 1) return false
+                if (board[r][c] == shipId && shots[r][c] != 1) return false
             }
         }
         return true
     }
 
-    private fun getShipRect(shipId: Int): Rect? {
+    private fun isShipSunk(shipId: Int): Boolean {
+        return isShipSunk(shipId, myShips, opponentShots)
+    }
+
+    private fun getShipRect(shipId: Int, board: Array<IntArray>): Rect? {
         var minR = 10; var maxR = -1; var minC = 10; var maxC = -1
         var found = false
         for (r in 0..9) {
             for (c in 0..9) {
-                if (myShips[r][c] == shipId) {
+                if (board[r][c] == shipId) {
                     if (r < minR) minR = r
                     if (r > maxR) maxR = r
                     if (c < minC) minC = c
@@ -1738,6 +1815,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         return if (found) Rect(minC, minR, maxC, maxR) else null
+    }
+
+    private fun getShipRect(shipId: Int): Rect? {
+        return getShipRect(shipId, myShips)
     }
 
     private fun checkNaviGameOver(ships: Array<IntArray>, shots: Array<IntArray>): Boolean {
