@@ -219,6 +219,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var serverWasWhiteLastTime = false
     private var chessDifficulty = 1 // 0: Facile, 1: Medio, 2: Difficile, 3: Avanzato (Minimax)
     private val chessMoves = mutableListOf<String>()
+    private var chessControlLayout: LinearLayout? = null
+    private var chessLeftControlLayout: LinearLayout? = null
+    private var chessRightControlLayout: LinearLayout? = null
+    private var chessCursorOnLeft = false
+    private var chessCursorOnRight = false
+    private var chessSideButtonIndex = 0 // 0, 1, or 2 in landscape
+    private var isChessReplaying = false
 
     // Special moves state
     private var whiteKingMoved = false
@@ -338,9 +345,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentGame == "Scacchi" && chessMoves.isNotEmpty()) {
-                    saveChessGameToDownloads()
-                    showShareGameDialog()
+                if (currentGame == "Scacchi") {
+                    // Non fare nulla o mostra un messaggio: si esce solo con ESCI
+                    Toast.makeText(this@MainActivity, "Usa il tasto ESCI a schermo per uscire dagli scacchi", Toast.LENGTH_SHORT).show()
                 } else if (currentGame != null) {
                     bottomBar.visibility = View.VISIBLE
                     findViewById<Button>(R.id.btnExit).requestFocus()
@@ -662,6 +669,40 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
         } else if (currentGame == "Scacchi") {
+            if (chessCursorOnLeft || chessCursorOnRight) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val maxIdx = if (chessCursorOnLeft) 2 else 1
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) chessSideButtonIndex = (chessSideButtonIndex - 1 + maxIdx + 1) % (maxIdx + 1)
+                        else chessSideButtonIndex = (chessSideButtonIndex + 1) % (maxIdx + 1)
+                        updateButtonFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (chessCursorOnLeft) {
+                            chessCursorOnLeft = false
+                            chessCursorCol = 0
+                            updateButtonFocus()
+                            chessView?.invalidate()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (chessCursorOnRight) {
+                            chessCursorOnRight = false
+                            chessCursorCol = 7
+                            updateButtonFocus()
+                            chessView?.invalidate()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        clickSelectedSideButton()
+                        return true
+                    }
+                }
+            }
+
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     if (playerColor == "WHITE") chessCursorRow = (chessCursorRow - 1 + 8) % 8
@@ -676,12 +717,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (screenWidth > screenHeight && chessCursorCol == 0) {
+                        chessCursorOnLeft = true
+                        chessSideButtonIndex = 0
+                        updateButtonFocus()
+                        chessView?.invalidate()
+                        return true
+                    }
                     if (playerColor == "WHITE") chessCursorCol = (chessCursorCol - 1 + 8) % 8
                     else chessCursorCol = (chessCursorCol + 1) % 8
                     chessView?.invalidate()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (screenWidth > screenHeight && chessCursorCol == 7) {
+                        chessCursorOnRight = true
+                        chessSideButtonIndex = 0
+                        updateButtonFocus()
+                        chessView?.invalidate()
+                        return true
+                    }
                     if (playerColor == "WHITE") chessCursorCol = (chessCursorCol + 1) % 8
                     else chessCursorCol = (chessCursorCol - 1 + 8) % 8
                     chessView?.invalidate()
@@ -697,7 +752,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun handleChessSelection(row: Int, col: Int) {
-        if (isChessGameOver || playerColor != currentTurnColor || animProgress < 1f) return
+        if (isChessGameOver || isChessReplaying || playerColor != currentTurnColor || animProgress < 1f) return
 
         if (selectedRow == -1) {
             val piece = chessBoard[row][col]
@@ -751,7 +806,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun handleChessTouch(event: MotionEvent) {
-        if (isChessGameOver || playerColor != currentTurnColor || animProgress < 1f) return
+        if (isChessGameOver || isChessReplaying || playerColor != currentTurnColor || animProgress < 1f) return
 
         val w = chessView?.width?.toFloat() ?: 0f
         val h = chessView?.height?.toFloat() ?: 0f
@@ -1039,28 +1094,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             })
         } else {
             chessBoard[fromR][fromC] = null
-            finalizeMove(piece, fromR, fromC, toR, toC)
-            
-            if (animatingCapturedPiece != null) {
-                val animator = Handler(Looper.getMainLooper())
-                animator.post(object : Runnable {
-                    override fun run() {
-                        val now = System.currentTimeMillis()
-                        val capElapsed = now - capturedAnimStartTime
-                        val capPiece = animatingCapturedPiece
-                        if (capPiece == null) return
-                        
-                        animCapturedProgress = (capElapsed.toFloat() / slowAnimDuration).coerceAtMost(1f)
-                        if (animCapturedProgress >= 1f) {
-                            if (capPiece.startsWith("W")) whiteCaptured.add(capPiece)
-                            else blackCaptured.add(capPiece)
-                            animatingCapturedPiece = null
-                        }
-                        chessView?.invalidate()
-                        if (animatingCapturedPiece != null) animator.postDelayed(this, 16)
-                    }
-                })
+            if (target != null) {
+                if (target.startsWith("W")) whiteCaptured.add(target)
+                else blackCaptured.add(target)
+                animatingCapturedPiece = null
             }
+            finalizeMove(piece, fromR, fromC, toR, toC)
+            chessView?.invalidate()
         }
     }
 
@@ -1081,8 +1121,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         chessBoard[toR][toC] = finalPiece
         
-        val moveNotation = "${'a' + fromC}${8 - fromR} -> ${'a' + toC}${8 - toR} ($piece)"
-        chessMoves.add(moveNotation)
+        if (!isChessReplaying) {
+            val moveNotation = "${'a' + fromC}${8 - fromR} -> ${'a' + toC}${8 - toR} ($piece)"
+            chessMoves.add(moveNotation)
+        }
 
         enPassantSquare = if (finalPiece.endsWith("PAWN") && abs(toR - fromR) == 2) Pair((fromR + toR) / 2, fromC) else null
         
@@ -1094,7 +1136,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         currentTurnColor = if (currentTurnColor == "WHITE") "BLACK" else "WHITE"
         updateChessStatus(); chessView?.invalidate()
 
-        if (isSinglePlayer && currentTurnColor == "BLACK" && !isChessGameOver) {
+        if (isSinglePlayer && currentTurnColor == "BLACK" && !isChessGameOver && !isChessReplaying) {
             makeAiMove()
         }
     }
@@ -1326,6 +1368,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun clearAllGameViews() {
         mainLayout.setBackgroundColor(Color.WHITE)
+        isChessReplaying = false
         localSnake.forEach { mainLayout.removeView(it) }; localSnake.clear()
         remoteSnake.forEach { mainLayout.removeView(it) }; remoteSnake.clear()
         gridLines.forEach { mainLayout.removeView(it) }; gridLines.clear()
@@ -1337,6 +1380,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         pongScoreView?.let { mainLayout.removeView(it) }; pongScoreView = null
         chessView?.let { mainLayout.removeView(it) }; chessView = null
         chessStatusTextView?.let { mainLayout.removeView(it) }; chessStatusTextView = null
+        chessControlLayout?.let { mainLayout.removeView(it) }; chessControlLayout = null
+        chessLeftControlLayout?.let { mainLayout.removeView(it) }; chessLeftControlLayout = null
+        chessRightControlLayout?.let { mainLayout.removeView(it) }; chessRightControlLayout = null
         naviView?.let { mainLayout.removeView(it) }; naviView = null
         naviStatusTextView?.let { mainLayout.removeView(it) }; naviStatusTextView = null
         btnRotate?.let { mainLayout.removeView(it) }; btnRotate = null
@@ -1491,9 +1537,263 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 mainLayout.addView(chessView)
+                
+                setupChessControls()
+                
                 bottomBar.visibility = View.GONE
                 startGameLoop()
             }
+        }
+    }
+
+    private fun updateButtonFocus() {
+        runOnUiThread {
+            // Reset tutti
+            val allLayouts = listOf(chessControlLayout, chessLeftControlLayout, chessRightControlLayout)
+            allLayouts.forEach { layout ->
+                layout?.let {
+                    for (i in 0 until it.childCount) {
+                        val btn = it.getChildAt(i) as? Button
+                        btn?.setBackgroundColor(Color.TRANSPARENT)
+                        btn?.setTextColor(Color.WHITE)
+                    }
+                }
+            }
+
+            if (chessCursorOnLeft) {
+                val btn = chessLeftControlLayout?.getChildAt(chessSideButtonIndex) as? Button
+                btn?.setBackgroundColor(Color.CYAN)
+                btn?.setTextColor(Color.BLACK)
+            } else if (chessCursorOnRight) {
+                val btn = chessRightControlLayout?.getChildAt(chessSideButtonIndex) as? Button
+                btn?.setBackgroundColor(Color.CYAN)
+                btn?.setTextColor(Color.BLACK)
+            }
+        }
+    }
+
+    private fun clickSelectedSideButton() {
+        runOnUiThread {
+            val button = if (chessCursorOnLeft) {
+                chessLeftControlLayout?.getChildAt(chessSideButtonIndex) as? Button
+            } else if (chessCursorOnRight) {
+                chessRightControlLayout?.getChildAt(chessSideButtonIndex) as? Button
+            } else null
+            
+            button?.text?.toString()?.let { handleChessButtonClick(it) }
+        }
+    }
+
+    private fun handleChessButtonClick(name: String) {
+        when (name) {
+            "ESCI" -> {
+                if (chessMoves.isNotEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Esci")
+                        .setMessage("Vuoi salvare prima di uscire?")
+                        .setPositiveButton("Salva e Esci") { _, _ -> saveChessGameToDownloads(); clearAllGameViews(); currentGame = null }
+                        .setNegativeButton("Esci senza salvare") { _, _ -> clearAllGameViews(); currentGame = null }
+                        .setNeutralButton("Annulla", null)
+                        .show()
+                } else {
+                    clearAllGameViews(); currentGame = null
+                }
+            }
+            "CARICA" -> showLoadGameDialog()
+            "SALVA" -> { saveChessGameToDownloads(); showShareGameDialog() }
+            "RICOMINCIA" -> proceedWithStartChessGame()
+            "REPLAY" -> startChessReplay()
+        }
+    }
+
+    private fun setupChessControls() {
+        val isLandscape = screenWidth > screenHeight
+        
+        if (isLandscape) {
+            val boardSize = screenHeight.toFloat()
+            val offsetX = (screenWidth - boardSize) / 2
+
+            chessLeftControlLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                val lp = ConstraintLayout.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+                lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                layoutParams = lp
+                setPadding(20, 0, 20, 40)
+            }
+
+            chessRightControlLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                val lp = ConstraintLayout.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+                lp.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+                layoutParams = lp
+                setPadding(20, 0, 20, 40)
+            }
+
+            val leftButtons = listOf("ESCI", "RICOMINCIA", "REPLAY")
+            val rightButtons = listOf("CARICA", "SALVA")
+
+            leftButtons.forEach { name -> chessLeftControlLayout?.addView(createChessButton(name)) }
+            rightButtons.forEach { name -> chessRightControlLayout?.addView(createChessButton(name)) }
+
+            mainLayout.addView(chessLeftControlLayout)
+            mainLayout.addView(chessRightControlLayout)
+            
+            chessCursorOnLeft = false
+            chessCursorOnRight = false
+        } else {
+            chessControlLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                val lp = ConstraintLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+                layoutParams = lp
+                setBackgroundColor(Color.argb(150, 0, 0, 0))
+                setPadding(5, 5, 5, 5)
+            }
+
+            val buttons = listOf("ESCI", "CARICA", "SALVA", "RICOMINCIA", "REPLAY")
+            buttons.forEach { name ->
+                chessControlLayout?.addView(createChessButton(name).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(2, 0, 2, 0) }
+                    textSize = 12f
+                })
+            }
+            mainLayout.addView(chessControlLayout)
+        }
+    }
+
+    private fun createChessButton(name: String): Button {
+        return Button(this).apply {
+            text = name
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { handleChessButtonClick(name) }
+        }
+    }
+
+    private fun startChessReplay() {
+        if (chessMoves.isEmpty() || isChessReplaying) {
+            if (chessMoves.isEmpty()) Toast.makeText(this, "Nessuna mossa da riprodurre", Toast.LENGTH_SHORT).show()
+            return
+        }
+        
+        Toast.makeText(this, "Avvio Replay...", Toast.LENGTH_SHORT).show()
+        isChessReplaying = true
+        val movesToReplay = chessMoves.toList()
+        
+        initChessBoard()
+        whiteCaptured.clear()
+        blackCaptured.clear()
+        currentTurnColor = "WHITE"
+        whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
+        blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
+        enPassantSquare = null
+        isChessGameOver = false
+        chessView?.invalidate()
+        
+        val handler = Handler(Looper.getMainLooper())
+        var moveIdx = 0
+        
+        val replayRunnable = object : Runnable {
+            override fun run() {
+                if (moveIdx < movesToReplay.size && currentGame == "Scacchi") {
+                    val line = movesToReplay[moveIdx]
+                    if (line.contains(" -> ")) {
+                        val parts = line.split(" -> ", " (")
+                        if (parts.size >= 2) {
+                            val fromStr = parts[0].trim()
+                            val toStr = parts[1].trim()
+                            val fromC = fromStr[0] - 'a'
+                            val fromR = 8 - (fromStr[1] - '0')
+                            val toC = toStr[0] - 'a'
+                            val toR = 8 - (toStr[1] - '0')
+                            moveChessPiece(fromR, fromC, toR, toC, animate = true)
+                        }
+                    }
+                    moveIdx++
+                    handler.postDelayed(this, animDuration + 400L)
+                } else {
+                    isChessReplaying = false
+                    Toast.makeText(this@MainActivity, "Replay terminato", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        handler.postDelayed(replayRunnable, 500)
+    }
+
+    private fun showLoadGameDialog() {
+        val files = mutableListOf<java.io.File>()
+        val fileNames = mutableListOf<String>()
+        
+        // Cerca in Download e cartella interna
+        val dirs = listOf(
+            android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+            getExternalFilesDir(null)
+        )
+        
+        dirs.forEach { dir ->
+            dir?.listFiles { _, name -> name.startsWith("scacchi_") && name.endsWith(".txt") }?.forEach {
+                files.add(it)
+                fileNames.add(it.name)
+            }
+        }
+
+        if (files.isEmpty()) {
+            Toast.makeText(this, "Nessun salvataggio trovato", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Carica Partita")
+            .setItems(fileNames.toTypedArray()) { _, which ->
+                loadChessGameFromFile(files[which])
+            }
+            .show()
+    }
+
+    private fun loadChessGameFromFile(file: java.io.File) {
+        try {
+            val lines = file.readLines()
+            initChessBoard()
+            chessMoves.clear()
+            whiteCaptured.clear()
+            blackCaptured.clear()
+            currentTurnColor = "WHITE"
+            whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
+            blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
+            enPassantSquare = null
+            isChessGameOver = false
+
+            broadcast("CHESS_RESET;")
+
+            lines.forEach { line ->
+                if (line.contains("->")) {
+                    val parts = line.split(" -> ", " (")
+                    if (parts.size >= 2) {
+                        val fromStr = parts[0].trim()
+                        val toStr = parts[1].trim()
+                        
+                        val fromC = fromStr[0] - 'a'
+                        val fromR = 8 - (fromStr[1] - '0')
+                        val toC = toStr[0] - 'a'
+                        val toR = 8 - (toStr[1] - '0')
+                        
+                        if (fromR in 0..7 && fromC in 0..7 && toR in 0..7 && toC in 0..7) {
+                            moveChessPiece(fromR, fromC, toR, toC, animate = false)
+                            broadcast("CHESS_LOAD_MOVE:$fromR,$fromC,$toR,$toC;")
+                        }
+                    }
+                }
+            }
+            Toast.makeText(this, "Partita caricata e sincronizzata!", Toast.LENGTH_SHORT).show()
+            chessView?.invalidate()
+            updateChessStatus()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Errore caricamento: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1948,6 +2248,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     naviView?.invalidate()
                 } else if (message == "NAVI_WIN") {
                     showGameOverNavi(true)
+                } else if (message == "CHESS_RESET") {
+                    runOnUiThread {
+                        initChessBoard()
+                        chessMoves.clear()
+                        whiteCaptured.clear()
+                        blackCaptured.clear()
+                        currentTurnColor = "WHITE"
+                        whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
+                        blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
+                        enPassantSquare = null
+                        isChessGameOver = false
+                        chessView?.invalidate()
+                        updateChessStatus()
+                    }
+                } else if (message.startsWith("CHESS_LOAD_MOVE:")) {
+                    runOnUiThread {
+                        val c = message.substring(16).split(",")
+                        moveChessPiece(c[0].toInt(), c[1].toInt(), c[2].toInt(), c[3].toInt(), animate = false)
+                    }
                 } else if (message.startsWith("CHESS_COLOR:")) {
                     playerColor = message.substring(12)
                     updateChessStatus()
@@ -2179,8 +2498,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isFakeBoldText = true
         }
         
-        private val colorLight = Color.parseColor("#EBECD0")
-        private val colorDark = Color.parseColor("#779556")
+        private val colorLight = Color.parseColor("#FFFFFF")
+        private val colorDark = Color.parseColor("#444444")
 
         private val piecesMap = mapOf(
             "W_KING" to "\u265A\uFE0E", "W_QUEEN" to "\u265B\uFE0E", "W_ROOK" to "\u265C\uFE0E", "W_BISHOP" to "\u265D\uFE0E", "W_KNIGHT" to "\u265E\uFE0E", "W_PAWN" to "\u265F\uFE0E",
@@ -2214,7 +2533,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     canvas.drawRect(left, top, left + cellSize, top + cellSize, paint)
 
                     // Disegna bordo cursore
-                    if (actualRow == chessCursorRow && actualCol == chessCursorCol) {
+                    if (!chessCursorOnLeft && !chessCursorOnRight && actualRow == chessCursorRow && actualCol == chessCursorCol) {
                         val oldStyle = paint.style
                         val oldStroke = paint.strokeWidth
                         val oldColor = paint.color
