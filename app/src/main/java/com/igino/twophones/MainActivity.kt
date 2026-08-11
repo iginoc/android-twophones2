@@ -293,15 +293,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Blocca la rotazione in verticale solo sugli smartphone (non su Android TV)
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
 
         setContentView(R.layout.activity_main)
-
-        wifiP2pManager = getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
-        wifiChannel = wifiP2pManager.initialize(this, mainLooper, null)
 
         mainLayout = findViewById(R.id.gameArea)
         bottomBar = findViewById(R.id.bottomBar)
@@ -309,18 +305,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         redBall = findViewById(R.id.redBall)
         
         setupSelectionUI()
-
+        
         findViewById<Button>(R.id.btnExit).setOnClickListener {
             finishAndRemoveTask()
             exitProcess(0)
         }
 
         setupGameButtons()
-
-        val displayMetrics = DisplayMetrics()
-        windowManager.defaultDisplay.getMetrics(displayMetrics)
-        screenWidth = displayMetrics.widthPixels
-        screenHeight = displayMetrics.heightPixels
 
         mainLayout.post {
             screenWidth = mainLayout.width
@@ -333,29 +324,58 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val adapter = BluetoothAdapter.getDefaultAdapter()
-        if (adapter == null) {
-            Toast.makeText(this, "Bluetooth non supportato su questo dispositivo", Toast.LENGTH_LONG).show()
-            finish()
-            return
+        if (adapter != null) {
+            bluetoothAdapter = adapter
         }
-        bluetoothAdapter = adapter
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
+        wifiP2pManager = getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
+        wifiChannel = wifiP2pManager.initialize(this, mainLooper, null)
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentGame == "Scacchi") {
-                    // Non fare nulla o mostra un messaggio: si esce solo con ESCI
-                    Toast.makeText(this@MainActivity, "Usa il tasto ESCI a schermo per uscire dagli scacchi", Toast.LENGTH_SHORT).show()
+                if (currentGame == "Scacchi" && screenWidth > screenHeight) {
+                    // Toggle Sidebar su Android TV
+                    chessLeftControlLayout?.let {
+                        if (it.visibility == View.VISIBLE) {
+                            it.visibility = View.GONE
+                            chessCursorOnLeft = false
+                            chessView?.invalidate()
+                        } else {
+                            it.visibility = View.VISIBLE
+                            chessCursorOnLeft = true
+                            chessSideButtonIndex = 0
+                            updateButtonFocus()
+                            chessView?.invalidate()
+                        }
+                    }
                 } else if (currentGame != null) {
-                    bottomBar.visibility = View.VISIBLE
-                    findViewById<Button>(R.id.btnExit).requestFocus()
+                    if (bottomBar.visibility == View.VISIBLE) {
+                        returnToMainMenu()
+                    } else {
+                        bottomBar.visibility = View.VISIBLE
+                        findViewById<Button>(R.id.btnExit).requestFocus()
+                    }
                 } else {
                     Toast.makeText(this@MainActivity, "Usa il tasto ESCI per chiudere l'app", Toast.LENGTH_SHORT).show()
                 }
             }
         })
+    }
+
+    private fun returnToMainMenu() {
+        runOnUiThread {
+            currentGame = null
+            clearAllGameViews()
+            if (selectionLayout.parent == null) {
+                mainLayout.addView(selectionLayout)
+            }
+            selectionLayout.visibility = View.VISIBLE
+            bottomBar.visibility = View.VISIBLE
+            deviceList.visibility = View.GONE
+        }
     }
 
     private fun showShareGameDialog() {
@@ -669,38 +689,36 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
         } else if (currentGame == "Scacchi") {
-            if (chessCursorOnLeft || chessCursorOnRight) {
+            if (chessCursorOnLeft) {
                 when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        val maxIdx = if (chessCursorOnLeft) 2 else 1
-                        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) chessSideButtonIndex = (chessSideButtonIndex - 1 + maxIdx + 1) % (maxIdx + 1)
-                        else chessSideButtonIndex = (chessSideButtonIndex + 1) % (maxIdx + 1)
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        chessSideButtonIndex = (chessSideButtonIndex - 1 + 5) % 5
+                        updateButtonFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        chessSideButtonIndex = (chessSideButtonIndex + 1) % 5
                         updateButtonFocus()
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (chessCursorOnLeft) {
-                            chessCursorOnLeft = false
-                            chessCursorCol = 0
-                            updateButtonFocus()
-                            chessView?.invalidate()
-                            return true
-                        }
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (chessCursorOnRight) {
-                            chessCursorOnRight = false
-                            chessCursorCol = 7
-                            updateButtonFocus()
-                            chessView?.invalidate()
-                            return true
-                        }
+                        chessLeftControlLayout?.visibility = View.GONE
+                        chessCursorOnLeft = false
+                        chessCursorCol = if (playerColor == "BLACK") 7 else 0
+                        updateButtonFocus()
+                        chessView?.invalidate()
+                        return true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         clickSelectedSideButton()
                         return true
                     }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> return true
                 }
+            } else if (chessCursorOnRight) {
+                // Not used anymore in the new layout but kept for safety
+                chessCursorOnRight = false
+                chessView?.invalidate()
             }
 
             when (keyCode) {
@@ -717,26 +735,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (screenWidth > screenHeight && chessCursorCol == 0) {
-                        chessCursorOnLeft = true
-                        chessSideButtonIndex = 0
-                        updateButtonFocus()
-                        chessView?.invalidate()
-                        return true
-                    }
                     if (playerColor == "WHITE") chessCursorCol = (chessCursorCol - 1 + 8) % 8
                     else chessCursorCol = (chessCursorCol + 1) % 8
                     chessView?.invalidate()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (screenWidth > screenHeight && chessCursorCol == 7) {
-                        chessCursorOnRight = true
-                        chessSideButtonIndex = 0
-                        updateButtonFocus()
-                        chessView?.invalidate()
-                        return true
-                    }
                     if (playerColor == "WHITE") chessCursorCol = (chessCursorCol + 1) % 8
                     else chessCursorCol = (chessCursorCol - 1 + 8) % 8
                     chessView?.invalidate()
@@ -861,45 +865,61 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateChessStatus() {
+        val statusView = chessStatusTextView ?: return
         runOnUiThread {
-            val isCheck = isKingInCheck(currentTurnColor, chessBoard)
-            val isMate = isCheckmate(currentTurnColor)
-            if (isMate) isChessGameOver = true
-            
-            val status = if (isMate) {
-                "SCACCO MATTO!\nVince il ${if (currentTurnColor == "WHITE") "Nero" else "Bianco"}"
-            } else if (isCheck) {
-                "SCACCO! Tocca al ${if (currentTurnColor == "WHITE") "Bianco" else "Nero"}"
-            } else if (playerColor == currentTurnColor) {
-                "Tocca a te"
-            } else {
-                ""
-            }
-            chessStatusTextView?.text = status
-            
-            if (screenWidth > screenHeight) {
-                val boardSize = screenHeight.toFloat()
-                val offsetX = (screenWidth - boardSize) / 2
-                chessStatusTextView?.layoutParams = ViewGroup.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-                chessStatusTextView?.x = 0f
-                chessStatusTextView?.y = screenHeight / 2f - 100f
-                chessStatusTextView?.gravity = Gravity.CENTER
-            } else {
-                chessStatusTextView?.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                chessStatusTextView?.x = 0f
-                chessStatusTextView?.y = 10f
-                chessStatusTextView?.gravity = Gravity.CENTER
-            }
+            try {
+                if (currentGame != "Scacchi") return@runOnUiThread
+                
+                val isCheck = isKingInCheck(currentTurnColor, chessBoard)
+                val hasMoves = getAllLegalMoves(currentTurnColor, chessBoard).isNotEmpty()
+                val isMate = isCheck && !hasMoves
+                val isStalemate = !isCheck && !hasMoves
+                val isInsufficientMaterial = checkInsufficientMaterial()
+                val isDraw = isStalemate || isInsufficientMaterial
+                
+                if (isMate || isDraw) isChessGameOver = true
+                
+                val status = if (isMate) {
+                    "SCACCO MATTO!\nVince il ${if (currentTurnColor == "WHITE") "Nero" else "Bianco"}"
+                } else if (isStalemate) {
+                    "STALLO!\nLa partita è PATTA"
+                } else if (isInsufficientMaterial) {
+                    "PATTA!\nMateriale insufficiente"
+                } else if (isCheck) {
+                    "SCACCO! Tocca al ${if (currentTurnColor == "WHITE") "Bianco" else "Nero"}"
+                } else if (playerColor == currentTurnColor) {
+                    "Tocca a te"
+                } else {
+                    ""
+                }
+                statusView.text = status
 
-            chessStatusTextView?.setTextColor(if (isMate || isCheck) Color.RED else Color.BLACK)
-            if (isMate || isCheck) {
-                chessStatusTextView?.textSize = 28f
-                chessStatusTextView?.setTypeface(null, android.graphics.Typeface.BOLD)
-            } else {
-                chessStatusTextView?.textSize = 20f
-                chessStatusTextView?.setTypeface(null, android.graphics.Typeface.NORMAL)
-            }
+                statusView.setTextColor(if (isMate || isCheck || isDraw) Color.RED else Color.WHITE)
+                if (isMate || isCheck || isDraw) {
+                    statusView.textSize = 28f
+                    statusView.setTypeface(null, android.graphics.Typeface.BOLD)
+                } else {
+                    statusView.textSize = 20f
+                    statusView.setTypeface(null, android.graphics.Typeface.NORMAL)
+                }
+            } catch (e: Exception) {}
         }
+    }
+
+    private fun checkInsufficientMaterial(): Boolean {
+        val pieces = mutableListOf<String>()
+        for (r in 0..7) for (c in 0..7) {
+            chessBoard[r][c]?.let { pieces.add(it) }
+        }
+        
+        if (pieces.size <= 2) return true // Solo i due Re
+        
+        if (pieces.size == 3) {
+            val other = pieces.find { !it.endsWith("KING") }
+            if (other?.endsWith("KNIGHT") == true || other?.endsWith("BISHOP") == true) return true
+        }
+        
+        return false
     }
 
     private fun isKingInCheck(color: String, board: Array<Array<String?>>): Boolean {
@@ -1367,6 +1387,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun clearAllGameViews() {
+        stopGameLoop()
         mainLayout.setBackgroundColor(Color.WHITE)
         isChessReplaying = false
         localSnake.forEach { mainLayout.removeView(it) }; localSnake.clear()
@@ -1389,7 +1410,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sunkShipsRects.clear()
         redBall.visibility = View.GONE
         sensorManager.unregisterListener(this)
-        bottomBar.visibility = View.VISIBLE
+        
+        if (currentGame == null) {
+            bottomBar.visibility = View.VISIBLE
+            if (selectionLayout.parent == null) mainLayout.addView(selectionLayout)
+            selectionLayout.visibility = View.VISIBLE
+        }
+        
         mainLayout.post {
             screenWidth = mainLayout.width
             screenHeight = mainLayout.height
@@ -1444,8 +1471,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 localPongScore = 0; remotePongScore = 0
                 pongScoreView = TextView(this).apply {
                     setTextColor(Color.WHITE); textSize = 40f; gravity = Gravity.CENTER_HORIZONTAL
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    text = "0 - 0"; y = 50f
+                    val lp = ConstraintLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                    lp.topMargin = 50
+                    layoutParams = lp
+                    text = "0 - 0"
                 }
                 mainLayout.addView(pongScoreView)
                 ballSpeedX = 15f; ballSpeedY = 15f
@@ -1505,43 +1535,69 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun proceedWithStartChessGame() {
         runOnUiThread {
-            stopGameLoop(); currentGame = "Scacchi"; clearAllGameViews()
-            mainLayout.setBackgroundResource(R.drawable.legno)
-            initChessBoard()
-            chessMoves.clear()
-            currentTurnColor = "WHITE"
-            chessCursorRow = if (playerColor == "WHITE") 6 else 1
-            chessCursorCol = 4
-            whiteCaptured.clear(); blackCaptured.clear()
-            whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
-            blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
-            enPassantSquare = null
-            selectedRow = -1; selectedCol = -1
-            isDragging = false; animProgress = 1f; animCapturedProgress = 1f
-            isChessGameOver = false
-            
-            mainLayout.post {
-                screenWidth = mainLayout.width
-                screenHeight = mainLayout.height
+            try {
+                clearAllGameViews()
+                currentGame = "Scacchi"
+                mainLayout.removeView(selectionLayout)
+                mainLayout.setBackgroundResource(R.drawable.legno)
+                initChessBoard()
+                chessMoves.clear()
+                currentTurnColor = "WHITE"
+                chessCursorRow = if (playerColor == "WHITE") 6 else 1
+                chessCursorCol = 4
+                whiteCaptured.clear()
+                blackCaptured.clear()
+                whiteKingMoved = false; whiteRookA1Moved = false; whiteRookH1Moved = false
+                blackKingMoved = false; blackRookA8Moved = false; blackRookH8Moved = false
+                enPassantSquare = null
+                selectedRow = -1; selectedCol = -1
+                isDragging = false; animProgress = 1f; animCapturedProgress = 1f
+                isChessGameOver = false
                 
-                chessStatusTextView = TextView(this).apply {
-                    setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    setPadding(20, 10, 20, 10)
-                    y = 10f
-                }
-                mainLayout.addView(chessStatusTextView)
-                updateChessStatus()
+                mainLayout.post {
+                    try {
+                        screenWidth = mainLayout.width
+                        screenHeight = mainLayout.height
+                        
+                        val isLandscape = screenWidth > screenHeight
+                        val boardSize = if (isLandscape) screenHeight.toFloat() else screenWidth.toFloat()
+                        val offsetX = (screenWidth - boardSize) / 2
+                        
+                        chessStatusTextView = TextView(this).apply {
+                            setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
+                            val lp = ConstraintLayout.LayoutParams(
+                                if (isLandscape) offsetX.toInt().coerceAtLeast(200) else ViewGroup.LayoutParams.MATCH_PARENT, 
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                            lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                            lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                            if (isLandscape) {
+                                lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+                            } else {
+                                lp.topMargin = 20
+                            }
+                            layoutParams = lp
+                            setPadding(20, 10, 20, 10)
+                        }
+                        mainLayout.addView(chessStatusTextView)
+                        updateChessStatus()
 
-                chessView = ChessView(this).apply {
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                        chessView = ChessView(this).apply {
+                            val lp = ConstraintLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                            layoutParams = lp
+                        }
+                        mainLayout.addView(chessView)
+                        
+                        setupChessControls()
+                        
+                        bottomBar.visibility = View.GONE
+                        startGameLoop()
+                    } catch (e: Exception) {
+                        returnToMainMenu()
+                    }
                 }
-                mainLayout.addView(chessView)
-                
-                setupChessControls()
-                
-                bottomBar.visibility = View.GONE
-                startGameLoop()
+            } catch (e: Exception) {
+                returnToMainMenu()
             }
         }
     }
@@ -1574,13 +1630,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun clickSelectedSideButton() {
         runOnUiThread {
-            val button = if (chessCursorOnLeft) {
-                chessLeftControlLayout?.getChildAt(chessSideButtonIndex) as? Button
-            } else if (chessCursorOnRight) {
-                chessRightControlLayout?.getChildAt(chessSideButtonIndex) as? Button
-            } else null
-            
-            button?.text?.toString()?.let { handleChessButtonClick(it) }
+            if (chessCursorOnLeft) {
+                when (chessSideButtonIndex) {
+                    0 -> handleChessButtonClick("ESCI")
+                    1 -> handleChessButtonClick("RICOMINCIA")
+                    2 -> handleChessButtonClick("REPLAY")
+                    3 -> handleChessButtonClick("CARICA")
+                    4 -> handleChessButtonClick("SALVA")
+                }
+            }
         }
     }
 
@@ -1591,12 +1649,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     AlertDialog.Builder(this)
                         .setTitle("Esci")
                         .setMessage("Vuoi salvare prima di uscire?")
-                        .setPositiveButton("Salva e Esci") { _, _ -> saveChessGameToDownloads(); clearAllGameViews(); currentGame = null }
-                        .setNegativeButton("Esci senza salvare") { _, _ -> clearAllGameViews(); currentGame = null }
+                        .setPositiveButton("Salva e Esci") { _, _ -> saveChessGameToDownloads(); returnToMainMenu() }
+                        .setNegativeButton("Esci senza salvare") { _, _ -> returnToMainMenu() }
                         .setNeutralButton("Annulla", null)
                         .show()
                 } else {
-                    clearAllGameViews(); currentGame = null
+                    returnToMainMenu()
                 }
             }
             "CARICA" -> showLoadGameDialog()
@@ -1615,32 +1673,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             chessLeftControlLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                val lp = ConstraintLayout.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                gravity = Gravity.CENTER_VERTICAL
+                val lp = ConstraintLayout.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
+                lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
                 lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
                 lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
                 layoutParams = lp
-                setPadding(20, 0, 20, 40)
+                setBackgroundColor(Color.argb(180, 20, 20, 20))
+                setPadding(30, 0, 30, 0)
             }
 
-            chessRightControlLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                val lp = ConstraintLayout.LayoutParams(offsetX.toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
-                lp.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
-                layoutParams = lp
-                setPadding(20, 0, 20, 40)
+            val buttons = listOf("ESCI", "RICOMINCIA", "REPLAY", "CARICA", "SALVA")
+            buttons.forEach { name -> 
+                val btn = createChessButton(name).apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        setMargins(0, 15, 0, 15)
+                    }
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(20, 20, 20, 20)
+                }
+                chessLeftControlLayout?.addView(btn)
             }
-
-            val leftButtons = listOf("ESCI", "RICOMINCIA", "REPLAY")
-            val rightButtons = listOf("CARICA", "SALVA")
-
-            leftButtons.forEach { name -> chessLeftControlLayout?.addView(createChessButton(name)) }
-            rightButtons.forEach { name -> chessRightControlLayout?.addView(createChessButton(name)) }
 
             mainLayout.addView(chessLeftControlLayout)
-            mainLayout.addView(chessRightControlLayout)
+            chessLeftControlLayout?.visibility = View.GONE
             
             chessCursorOnLeft = false
             chessCursorOnRight = false
@@ -1671,6 +1727,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             text = name
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
+            transformationMethod = null // Disable all-caps transformation
             setOnClickListener { handleChessButtonClick(name) }
         }
     }
@@ -1916,9 +1973,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 
                 naviStatusTextView = TextView(this).apply {
                     setTextColor(Color.BLACK); textSize = 20f; gravity = Gravity.CENTER
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    val lp = ConstraintLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                    lp.topMargin = 10
+                    layoutParams = lp
                     setPadding(20, 10, 20, 10)
-                    y = 10f
                 }
                 mainLayout.addView(naviStatusTextView)
 
