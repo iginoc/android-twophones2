@@ -63,7 +63,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private lateinit var deviceList: ListView
     private lateinit var redBall: View
     private var greenBall: View? = null
     private lateinit var mainLayout: ConstraintLayout
@@ -137,9 +136,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setContentView(R.layout.activity_main)
 
         mainLayout = findViewById(R.id.gameArea); bottomBar = findViewById(R.id.bottomBar); drawerLayout = findViewById(R.id.drawerLayout)
-        navView = findViewById(R.id.navView); btnHamburger = findViewById(R.id.btnHamburger); deviceList = findViewById(R.id.deviceList); redBall = findViewById(R.id.redBall)
+        navView = findViewById(R.id.navView); btnHamburger = findViewById(R.id.btnHamburger); redBall = findViewById(R.id.redBall)
         
+        if (isTV) mainLayout.setBackgroundColor(Color.BLACK) else mainLayout.setBackgroundColor(Color.WHITE)
+
         setupNavigationDrawer()
+        drawerLayout.openDrawer(Gravity.LEFT)
         
         btnHamburger.setOnClickListener { drawerLayout.openDrawer(Gravity.LEFT) }
         findViewById<Button>(R.id.btnExit).setOnClickListener { finishAndRemoveTask(); exitProcess(0) }
@@ -159,11 +161,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             override fun handleOnBackPressed() {
                 if (drawerLayout.isDrawerOpen(Gravity.LEFT)) {
                     drawerLayout.closeDrawer(Gravity.LEFT)
-                    if (currentGame == null) deviceList.visibility = View.VISIBLE
                 } else {
                     setupNavigationDrawer()
                     drawerLayout.openDrawer(Gravity.LEFT)
-                    deviceList.visibility = View.GONE
                 }
             }
         })
@@ -237,7 +237,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onResume() { super.onResume(); registerReceiver(wifiReceiver, IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)); try { multicastLock?.acquire() } catch (e: Exception) {} }
     override fun onDestroy() { super.onDestroy(); stopGameLoop(); synchronized(connectedThreads) { connectedThreads.forEach { it.cancel() } }; sensorManager.unregisterListener(this) }
 
-    private fun returnToMainMenu() { runOnUiThread { currentGame = null; clearAllGameViews(); bottomBar.visibility = View.GONE; btnHamburger.visibility = View.VISIBLE; deviceList.visibility = View.VISIBLE; setupNavigationDrawer(); drawerLayout.openDrawer(Gravity.LEFT) } }
+    private fun returnToMainMenu() { runOnUiThread { currentGame = null; clearAllGameViews(); bottomBar.visibility = View.GONE; btnHamburger.visibility = View.VISIBLE; setupNavigationDrawer(); drawerLayout.openDrawer(Gravity.LEFT) } }
     private fun shareChessGame() { val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date()); val cnt = "Partita Scacchi - $ts\n\n" + chessMoves.joinToString("\n"); val intent = Intent().apply { action = Intent.ACTION_SEND; putExtra(Intent.EXTRA_TEXT, cnt); type = "text/plain" }; startActivity(Intent.createChooser(intent, "Condividi...")); returnToMainMenu() }
     private fun saveChessGameToDownloads() { val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date()); val name = "scacchi_$ts.txt"; val cnt = "Partita Scacchi - $ts\n\n" + chessMoves.joinToString("\n"); try { val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS); if (!dir.exists()) dir.mkdirs(); val f = java.io.File(dir, name); f.writeText(cnt); android.media.MediaScannerConnection.scanFile(this, arrayOf(f.absolutePath), null, null); Toast.makeText(this, "Salvata in Download", Toast.LENGTH_SHORT).show() } catch (e: Exception) { try { java.io.File(getExternalFilesDir(null), name).writeText(cnt) } catch (e2: Exception) {} } }
 
@@ -260,8 +260,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             val gc = menu.addSubMenu("Collegamento")
             gc.add("Giocatore Singolo").setOnMenuItemClickListener { isSinglePlayer = true; isServer = true; playerColor = "WHITE"; drawerLayout.closeDrawers(); updateUIForRole(); true }
-            gc.add("2 Giocatori (Bluetooth)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = false; drawerLayout.closeDrawers(); deviceList.visibility = View.VISIBLE; setupBluetooth(); updateUIForRole(); true }
-            gc.add("2 Giocatori (LAN)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = true; drawerLayout.closeDrawers(); deviceList.visibility = View.VISIBLE; if (wifiServerThread == null) { wifiServerThread = WifiServerThread(); wifiServerThread?.start() }; startLanDiscovery(); updateUIForRole(); true }
+            gc.add("2 Giocatori (Bluetooth)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = false; drawerLayout.closeDrawers(); setupBluetooth(); updateUIForRole(); true }
+            gc.add("2 Giocatori (LAN)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = true; drawerLayout.closeDrawers(); if (wifiServerThread == null) { wifiServerThread = WifiServerThread(); wifiServerThread?.start() }; startLanDiscovery(); updateUIForRole(); true }
             val gg = menu.addSubMenu("Giochi")
             listOf("Pallina", "Snake", "Navi", "Pong", "Scacchi").forEach { name -> gg.add(name).setOnMenuItemClickListener { drawerLayout.closeDrawers(); if (isSinglePlayer) { when (name) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true) } } else broadcast("GAME_REQ:$name;"); true } }
         }
@@ -276,11 +276,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private var deviceListDialog: AlertDialog? = null
+
     @SuppressLint("MissingPermission")
-    private fun setupBluetooth() { if (isSinglePlayer) return; runOnUiThread { deviceList.adapter = null }; if (isWifiMode) { setupWifiP2p(); return }; val paired = bluetoothAdapter.bondedDevices; val ns = mutableListOf<String>(); val ds = mutableListOf<BluetoothDevice>(); paired?.forEach { ns.add(it.name ?: "Unknown"); ds.add(it) }; deviceList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, ns); deviceList.setOnItemClickListener { _, _, p, _ -> ConnectThread(ds[p]).start() }; serverThread = AcceptThread(); serverThread?.start() }
+    private fun setupBluetooth() {
+        if (isSinglePlayer) return
+        val paired = bluetoothAdapter.bondedDevices
+        val ns = mutableListOf<String>()
+        val ds = mutableListOf<BluetoothDevice>()
+        paired?.forEach { ns.add(it.name ?: "Unknown"); ds.add(it) }
+        
+        runOnUiThread {
+            deviceListDialog?.dismiss()
+            deviceListDialog = AlertDialog.Builder(this)
+                .setTitle("Seleziona Dispositivo Bluetooth")
+                .setItems(ns.toTypedArray()) { _, p -> ConnectThread(ds[p]).start() }
+                .setNegativeButton("Annulla", null)
+                .show()
+        }
+        serverThread = AcceptThread()
+        serverThread?.start()
+    }
     private inner class ConnectThread(private val d: BluetoothDevice) : Thread() { @SuppressLint("MissingPermission") override fun run() { val s: BluetoothSocket? = try { d.createRfcommSocketToServiceRecord(MY_UUID) } catch (e: Exception) { null }; try { s?.connect(); s?.let { manageConnectedSocket(it, false) } } catch (e: Exception) { try { s?.close() } catch (e2: Exception) {} } } }
     @SuppressLint("MissingPermission")
-    private fun setupWifiP2p() { runOnUiThread { deviceList.adapter = null }; wifiP2pManager.discoverPeers(wifiChannel, object : WifiP2pManager.ActionListener { override fun onSuccess() {}; override fun onFailure(r: Int) {} }) }
+    private fun setupWifiP2p() { runOnUiThread { }; wifiP2pManager.discoverPeers(wifiChannel, object : WifiP2pManager.ActionListener { override fun onSuccess() {}; override fun onFailure(r: Int) {} }) }
 
     private fun startLanDiscovery() {
         discoveredLanDevices.clear(); udpDiscoveryThread?.interrupt(); udpDiscoveryThread = Thread {
@@ -317,7 +336,37 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
-    private fun refreshDeviceList() { if (!isWifiMode || currentGame != null || isServer) return; runOnUiThread { val ns = mutableListOf<String>(); val acs = mutableListOf<() -> Unit>(); synchronized(discoveredLanDevices) { discoveredLanDevices.forEach { (ip, n) -> ns.add("$n ($ip)"); acs.add { isServer = false; WifiConnectThread(ip).start() } } }; val gw = getGatewayIp(); if (!discoveredLanDevices.containsKey(gw)) { ns.add("Server Hotspot ($gw)"); acs.add { isServer = false; WifiConnectThread(gw).start() } }; deviceList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, ns); deviceList.setOnItemClickListener { _, _, pos, _ -> if (pos < acs.size) acs[pos].invoke() } } }
+    private fun refreshDeviceList() {
+        if (!isWifiMode || currentGame != null || isServer) return
+        runOnUiThread {
+            val ns = mutableListOf<String>()
+            val acs = mutableListOf<() -> Unit>()
+            synchronized(discoveredLanDevices) {
+                discoveredLanDevices.forEach { (ip, n) ->
+                    ns.add("$n ($ip)")
+                    acs.add { isServer = false; WifiConnectThread(ip).start() }
+                }
+            }
+            val gw = getGatewayIp()
+            if (!discoveredLanDevices.containsKey(gw)) {
+                ns.add("Server Hotspot ($gw)")
+                acs.add { isServer = false; WifiConnectThread(gw).start() }
+            }
+            
+            val isFirstTime = deviceListDialog == null || !deviceListDialog!!.isShowing
+            if (isFirstTime) {
+                deviceListDialog = AlertDialog.Builder(this)
+                    .setTitle("Dispositivi in Rete")
+                    .setItems(ns.toTypedArray()) { _, pos -> if (pos < acs.size) acs[pos].invoke() }
+                    .setNegativeButton("Chiudi", null)
+                    .show()
+            } else {
+                // Aggiornamento dinamico non banale con setItems, ma mostriamo i nuovi risultati
+                // riaprendo il dialogo se necessario o semplicemente aspettando che l'utente lo riapra
+                // Per semplicità, se è già aperto lasciamo quello (UDP continua in background)
+            }
+        }
+    }
 
     private inner class WifiServerThread : Thread() { override fun run() { var ss: ServerSocket? = null; try { ss = ServerSocket(); ss.reuseAddress = true; ss.bind(InetSocketAddress(8888)); while (!isInterrupted) { val s = ss.accept(); manageWifiSocket(s, true) } } catch (e: IOException) {} finally { try { ss?.close() } catch (e: Exception) {} } } }
     private inner class WifiConnectThread(val h: String) : Thread() { override fun run() { val s = Socket(); try { s.reuseAddress = true; s.connect(InetSocketAddress(h, 8888), 3000); manageWifiSocket(s, false) } catch (e: IOException) { runOnUiThread { Toast.makeText(this@MainActivity, "Fallito $h", Toast.LENGTH_LONG).show() }; try { s.close() } catch (e2: Exception) {} } } }
@@ -326,7 +375,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isServer = a
         if (a) assignedSide = "RIGHT"
         runOnUiThread {
-            deviceList.visibility = View.GONE
+            deviceListDialog?.dismiss()
             Toast.makeText(this, "WiFi OK!", Toast.LENGTH_SHORT).show()
             updateUIForRole()
         }
@@ -342,7 +391,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isServer = a
         if (a) assignedSide = "RIGHT"
         runOnUiThread {
-            deviceList.visibility = View.GONE
+            deviceListDialog?.dismiss()
             Toast.makeText(this, "BT OK!", Toast.LENGTH_SHORT).show()
             updateUIForRole()
         }
@@ -355,11 +404,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
     private fun stopGameLoop() { gameRunnable?.let { gameHandler.removeCallbacks(it) }; gameRunnable = null }
-    private fun startRedBallGame() { runOnUiThread { stopGameLoop(); currentGame = "Pallina"; clearAllGameViews(); mainLayout.post { mainLayout.setBackgroundColor(Color.WHITE); bottomBar.visibility = View.GONE; btnHamburger.visibility = View.GONE } } }
+    private fun startRedBallGame() { runOnUiThread { stopGameLoop(); currentGame = "Pallina"; clearAllGameViews(); mainLayout.post { val isTV = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK); if (isTV) mainLayout.setBackgroundColor(Color.BLACK) else mainLayout.setBackgroundColor(Color.WHITE); bottomBar.visibility = View.GONE; btnHamburger.visibility = View.GONE } } }
 
     private fun clearAllGameViews() {
-        stopGameLoop(); mainLayout.setBackgroundColor(Color.WHITE); isChessReplaying = false
-        deviceList.visibility = View.GONE
+        stopGameLoop(); val isTV = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK); if (isTV) mainLayout.setBackgroundColor(Color.BLACK) else mainLayout.setBackgroundColor(Color.WHITE); isChessReplaying = false
         localSnake.forEach { mainLayout.removeView(it) }; localSnake.clear(); remoteSnake.forEach { mainLayout.removeView(it) }; remoteSnake.clear()
         gridLines.forEach { mainLayout.removeView(it) }; gridLines.clear(); drawViews.forEach { mainLayout.removeView(it) }; drawViews.clear()
         greenBall?.let { mainLayout.removeView(it) }; greenBall = null; localPaddle?.let { mainLayout.removeView(it) }; localPaddle = null; remotePaddle?.let { mainLayout.removeView(it) }; remotePaddle = null
