@@ -8,6 +8,8 @@ import android.content.pm.*
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.hardware.*
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.*
 import android.os.*
@@ -135,6 +137,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!isTV) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         setContentView(R.layout.activity_main)
 
+        val audioAttrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        soundPool = SoundPool.Builder().setMaxStreams(5).setAudioAttributes(audioAttrs).build()
+        soundLaser = soundPool.load(this, R.raw.laser, 1)
+        soundLaunch = soundPool.load(this, R.raw.launch, 1)
+
         mainLayout = findViewById(R.id.gameArea); bottomBar = findViewById(R.id.bottomBar); drawerLayout = findViewById(R.id.drawerLayout)
         navView = findViewById(R.id.navView); btnHamburger = findViewById(R.id.btnHamburger); redBall = findViewById(R.id.redBall)
         
@@ -192,45 +199,51 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (drawerLayout.isDrawerOpen(Gravity.LEFT)) return super.onKeyDown(keyCode, event)
         if (currentGame == "Scacchi") {
+            // ... (keep current scacchi logic)
             when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (chessCursorRow > 0) chessCursorRow--; chessView?.invalidate()
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (chessCursorRow < 7) chessCursorRow++; chessView?.invalidate()
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (chessCursorCol > 0) chessCursorCol--; chessView?.invalidate()
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (chessCursorCol < 7) chessCursorCol++; chessView?.invalidate()
-                    return true
-                }
+                KeyEvent.KEYCODE_DPAD_UP -> { if (chessCursorRow > 0) chessCursorRow--; chessView?.invalidate(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { if (chessCursorRow < 7) chessCursorRow++; chessView?.invalidate(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { if (chessCursorCol > 0) chessCursorCol--; chessView?.invalidate(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { if (chessCursorCol < 7) chessCursorCol++; chessView?.invalidate(); return true }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                     if (isChessGameOver || isChessReplaying || playerColor != currentTurnColor || animProgress < 1f) return true
                     val ar = if (playerColor == "BLACK") 7 - chessCursorRow else chessCursorRow
                     val ac = if (playerColor == "BLACK") 7 - chessCursorCol else chessCursorCol
-                    if (selectedRow == -1) {
-                        val p = chessBoard[ar][ac]
-                        if (p != null && p.startsWith(if (playerColor == "WHITE") "W" else "B")) {
-                            selectedRow = ar; selectedCol = ac
-                        }
-                    } else {
-                        if (isValidChessMove(selectedRow, selectedCol, ar, ac, chessBoard)) {
-                            if (!isSinglePlayer) broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$ar,$ac;")
-                            moveChessPiece(selectedRow, selectedCol, ar, ac, animate = true)
-                        }
-                        selectedRow = -1; selectedCol = -1
-                    }
-                    chessView?.invalidate()
-                    return true
+                    if (selectedRow == -1) { val p = chessBoard[ar][ac]; if (p != null && p.startsWith(if (playerColor == "WHITE") "W" else "B")) { selectedRow = ar; selectedCol = ac } }
+                    else { if (isValidChessMove(selectedRow, selectedCol, ar, ac, chessBoard)) { if (!isSinglePlayer) broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$ar,$ac;"); moveChessPiece(selectedRow, selectedCol, ar, ac, animate = true) }; selectedRow = -1; selectedCol = -1 }
+                    chessView?.invalidate(); return true
                 }
+            }
+        } else if (currentGame == "Jetpack") {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_BUTTON_A -> { jetpacVelY = jetpacThrust; return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { jetpacPlayerX = (jetpacPlayerX - 15f + screenWidth) % screenWidth; jetpacPlayerFacingRight = false; return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { jetpacPlayerX = (jetpacPlayerX + 15f) % screenWidth; jetpacPlayerFacingRight = true; return true }
+                KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_R1 -> { shootJetpacBullet(); return true }
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (currentGame == "Jetpack" && event != null && event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
+            val x = event.getAxisValue(MotionEvent.AXIS_X)
+            val y = event.getAxisValue(MotionEvent.AXIS_Y)
+            if (abs(x) > 0.2f) {
+                jetpacPlayerX = (jetpacPlayerX + x * 15f + screenWidth) % screenWidth
+                jetpacPlayerFacingRight = x > 0
+            }
+            if (y < -0.5f) jetpacVelY = jetpacThrust
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    private fun shootJetpacBullet() {
+        val bx = if (jetpacPlayerFacingRight) jetpacPlayerX + 50 else jetpacPlayerX - 10
+        jetpacBullets.add(PointF(bx, jetpacPlayerY + 40))
+        jetpacBulletVels.add(PointF(if (jetpacPlayerFacingRight) 20f else -20f, 0f))
+        soundPool.play(soundLaser, 0.5f, 0.5f, 0, 0, 1f)
     }
 
     override fun onPause() { super.onPause(); sensorManager.unregisterListener(this); try { unregisterReceiver(wifiReceiver) } catch (e: Exception) {}; try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (e: Exception) {} }
@@ -257,13 +270,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             sc.add("CARICA").setOnMenuItemClickListener { drawerLayout.closeDrawers(); handleChessButtonClick("CARICA"); true }
             sc.add("SALVA").setOnMenuItemClickListener { drawerLayout.closeDrawers(); handleChessButtonClick("SALVA"); true }
             sc.add("REPLAY").setOnMenuItemClickListener { drawerLayout.closeDrawers(); handleChessButtonClick("REPLAY"); true }
+        } else if (currentGame == "Jetpack") {
+            menu.add("<< BACK (Menu Principale)").setOnMenuItemClickListener {
+                drawerLayout.closeDrawers()
+                returnToMainMenu()
+                true
+            }
         } else {
             val gc = menu.addSubMenu("Collegamento")
             gc.add("Giocatore Singolo").setOnMenuItemClickListener { isSinglePlayer = true; isServer = true; playerColor = "WHITE"; drawerLayout.closeDrawers(); updateUIForRole(); true }
             gc.add("2 Giocatori (Bluetooth)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = false; drawerLayout.closeDrawers(); setupBluetooth(); updateUIForRole(); true }
             gc.add("2 Giocatori (LAN)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = true; drawerLayout.closeDrawers(); if (wifiServerThread == null) { wifiServerThread = WifiServerThread(); wifiServerThread?.start() }; startLanDiscovery(); updateUIForRole(); true }
             val gg = menu.addSubMenu("Giochi")
-            listOf("Pallina", "Snake", "Navi", "Pong", "Scacchi").forEach { name -> gg.add(name).setOnMenuItemClickListener { drawerLayout.closeDrawers(); if (isSinglePlayer) { when (name) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true) } } else broadcast("GAME_REQ:$name;"); true } }
+            listOf("Pallina", "Snake", "Navi", "Pong", "Scacchi", "Jetpack").forEach { name -> gg.add(name).setOnMenuItemClickListener { drawerLayout.closeDrawers(); if (isSinglePlayer) { when (name) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true); "Jetpack" -> startJetpacGame() } } else broadcast("GAME_REQ:$name;"); true } }
         }
         menu.add("Esci").setOnMenuItemClickListener { finishAndRemoveTask(); exitProcess(0) }
     }
@@ -414,12 +433,41 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ball?.let { mainLayout.removeView(it) }; ball = null; pongScoreView?.let { mainLayout.removeView(it) }; pongScoreView = null
         chessView?.let { mainLayout.removeView(it) }; chessView = null; chessStatusTextView?.let { mainLayout.removeView(it) }; chessStatusTextView = null
         naviView?.let { mainLayout.removeView(it) }; naviView = null
+        jetpacView?.let { mainLayout.removeView(it) }; jetpacView = null
         naviStatusTextView?.let { mainLayout.removeView(it) }; naviStatusTextView = null; btnRotate?.let { mainLayout.removeView(it) }; btnRotate = null
         sunkShipsRects.clear(); redBall.visibility = View.GONE; sensorManager.unregisterListener(this)
         if (currentGame == null) { bottomBar.visibility = View.GONE; btnHamburger.visibility = View.VISIBLE; drawerLayout.openDrawer(Gravity.LEFT) }
     }
 
-    private fun startGameLoop() { gameRunnable = object : Runnable { override fun run() { if (currentGame == "Snake") { if (localDirection == Direction.STILL) { gameHandler.postDelayed(this, 30); return }; var nx = localSnake[0].x; var ny = localSnake[0].y; when (localDirection) { Direction.UP -> ny -= moveSpeed; Direction.DOWN -> ny += moveSpeed; Direction.LEFT -> nx -= moveSpeed; Direction.RIGHT -> nx += moveSpeed; else -> {} }; if (nx < 0 || nx > screenWidth - snakeSize || ny < 0 || ny > screenHeight - snakeSize) { currentGame = null; broadcast("SNAKE_WIN;"); showGameOverSnake(false, "Fuori campo!"); return }; val hr = Rect(nx.toInt(), ny.toInt(), (nx + snakeSize).toInt(), (ny + snakeSize).toInt()); for (p in remoteSnake) if (p.visibility == View.VISIBLE && Rect.intersects(hr, Rect(p.x.toInt(), p.y.toInt(), (p.x + snakeSize).toInt(), (p.y + snakeSize).toInt()))) { currentGame = null; broadcast("SNAKE_WIN;"); showGameOverSnake(false, "Scontro!"); return }; updateSnakePosition(localSnake, nx, ny); broadcast("G2_MOVE:${nx / screenWidth},${ny / screenHeight};") } else if (currentGame == "Pong" && isServer) { updatePongBallServer(); if (isSinglePlayer) updatePongAi() }; if (currentGame != null) gameHandler.postDelayed(this, 30) } }; gameHandler.post(gameRunnable!!) }
+    private fun startGameLoop() {
+        gameRunnable = object : Runnable {
+            override fun run() {
+                if (currentGame == "Snake") {
+                    if (localDirection == Direction.STILL) { gameHandler.postDelayed(this, 30); return }
+                    var nx = localSnake[0].x; var ny = localSnake[0].y
+                    when (localDirection) {
+                        Direction.UP -> ny -= moveSpeed; Direction.DOWN -> ny += moveSpeed; Direction.LEFT -> nx -= moveSpeed; Direction.RIGHT -> nx += moveSpeed; else -> {}
+                    }
+                    if (nx < 0 || nx > screenWidth - snakeSize || ny < 0 || ny > screenHeight - snakeSize) {
+                        currentGame = null; broadcast("SNAKE_WIN;"); showGameOverSnake(false, "Fuori campo!"); return
+                    }
+                    val hr = Rect(nx.toInt(), ny.toInt(), (nx + snakeSize).toInt(), (ny + snakeSize).toInt())
+                    for (p in remoteSnake) if (p.visibility == View.VISIBLE && Rect.intersects(hr, Rect(p.x.toInt(), p.y.toInt(), (p.x + snakeSize).toInt(), (p.y + snakeSize).toInt()))) {
+                        currentGame = null; broadcast("SNAKE_WIN;"); showGameOverSnake(false, "Scontro!"); return
+                    }
+                    updateSnakePosition(localSnake, nx, ny)
+                    broadcast("G2_MOVE:${nx / screenWidth},${ny / screenHeight};")
+                } else if (currentGame == "Pong" && isServer) {
+                    updatePongBallServer()
+                    if (isSinglePlayer) updatePongAi()
+                } else if (currentGame == "Jetpack") {
+                    updateJetpac()
+                }
+                if (currentGame != null) gameHandler.postDelayed(this, 30)
+            }
+        }
+        gameHandler.post(gameRunnable!!)
+    }
 
     private fun handleTouch(event: MotionEvent) {
         if (currentGame != null && bottomBar.visibility == View.VISIBLE) bottomBar.visibility = View.GONE
@@ -427,6 +475,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         else if (currentGame == "Scacchi") handleChessTouch(event)
         else if (currentGame == "Navi") handleNaviTouch(event)
         else if (currentGame == "Snake") handleSnakeSwipe(event)
+        else if (currentGame == "Jetpack") {
+            if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
+                if (event.y < jetpacPlayerY) jetpacVelY = jetpacThrust
+                if (event.x < jetpacPlayerX) jetpacPlayerX -= 10f else jetpacPlayerX += 10f
+                jetpacPlayerX = (jetpacPlayerX + screenWidth) % screenWidth
+            }
+        }
     }
 
     private fun handleChessTouch(event: MotionEvent) {
@@ -507,7 +562,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 msg.startsWith("DRAW:") -> { val c = msg.substring(5).split(","); createDot(c[0].toFloat() * screenWidth, c[1].toFloat() * screenHeight, if (isServer) Color.BLUE else Color.RED) }
                 msg.startsWith("MOVE:") -> { val c = msg.substring(5).split(","); redBall.x = c[0].toFloat() * screenWidth; redBall.y = c[1].toFloat() * screenHeight; redBall.visibility = View.VISIBLE }
                 msg == "UP" -> redBall.visibility = View.GONE
-                msg.startsWith("START_GAME:") -> { val g = msg.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(false) } }
+                msg.startsWith("START_GAME:") -> { val g = msg.substring(11); when (g) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(false); "Jetpack" -> startJetpacGame() } }
                 msg.startsWith("NAVI_ATTACK:") -> { val c = msg.substring(12).split(","); val r = c[0].toInt(); val co = c[1].toInt(); val sid = myShips[r][co]; val hit = sid > 0; opponentShots[r][co] = if (hit) 1 else 2; var ssz = 0; var rs = ""; if (hit && isShipSunk(sid, myShips, opponentShots)) { ssz = shipIdToSize[sid] ?: 0; getShipRect(sid, myShips)?.let { rs = ",${it.left},${it.top},${it.right},${it.bottom}" } }; broadcast("NAVI_RESULT:$r,$co,${if (hit) 1 else 2},$ssz$rs;"); isNaviMyTurn = true; updateNaviStatus(); naviView?.invalidate(); if (hit && checkNaviGameOver(myShips, opponentShots)) { broadcast("NAVI_WIN;"); showGameOverNavi(false) } }
                 msg.startsWith("NAVI_RESULT:") -> { val c = msg.substring(12).split(","); val r = c[0].toInt(); val co = c[1].toInt(); val res = c[2].toInt(); val ssz = if (c.size > 3) c[3].toInt() else 0; myShots[r][co] = res; if (ssz > 0) { opponentSunkShips.add(ssz); if (c.size > 7) sunkShipsRects.add(Rect(c[4].toInt(), c[5].toInt(), c[6].toInt(), c[7].toInt())) }; isNaviMyTurn = false; updateNaviStatus(); naviView?.invalidate() }
                 msg == "NAVI_WIN" -> showGameOverNavi(true)
@@ -636,6 +691,177 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun cancel() { try { socket.close() } catch (e: IOException) {} }
     }
 
+    private var jetpacView: JetpacView? = null
+    private var jetpacPlayerX = 100f; private var jetpacPlayerY = 100f
+    private var jetpacVelY = 0f; private val jetpacGravity = 0.4f; private val jetpacThrust = -9.0f
+    private val jetpacPlatforms = listOf(RectF(100f, 600f, 400f, 630f), RectF(500f, 400f, 800f, 430f), RectF(200f, 200f, 500f, 230f))
+    private val jetpacEnemies = mutableListOf<PointF>()
+    private val jetpacEnemyVels = mutableListOf<PointF>()
+    private val jetpacBullets = mutableListOf<PointF>()
+    private val jetpacBulletVels = mutableListOf<PointF>()
+    private var jetpacPlayerFacingRight = true
+    private var jetpacFuelX = 0f; private var jetpacFuelY = 0f; private var jetpacFuelCollected = 0
+    private var jetpacRocketFuel = 0
+    private var jetpacRocketY = 0f
+    private var isRocketLaunching = false
+    private lateinit var soundPool: SoundPool
+    private var soundLaser = 0
+    private var soundLaunch = 0
+    private val jetpacGems = mutableListOf<PointF>()
+    private val jetpacGemTypes = mutableListOf<Int>()
+    private val gemDrawables = mutableListOf<Int>()
+
+    private fun startJetpacGame() {
+        runOnUiThread {
+            if (isSinglePlayer) {
+                val levels = arrayOf("Facile", "Medio", "Difficile", "Esperto")
+                AlertDialog.Builder(this).setTitle("Difficoltà Jetpac")
+                    .setItems(levels) { _, which ->
+                        chessDifficulty = which
+                        proceedWithStartJetpac()
+                    }.show()
+            } else {
+                proceedWithStartJetpac()
+            }
+        }
+    }
+
+    private fun proceedWithStartJetpac() {
+        runOnUiThread {
+            stopGameLoop(); currentGame = "Jetpack"; clearAllGameViews()
+            jetpacPlayerX = screenWidth / 2f; jetpacPlayerY = screenHeight - 200f; jetpacVelY = 0f
+            jetpacFuelCollected = 0; jetpacRocketFuel = 0; isRocketLaunching = false
+            jetpacRocketY = screenHeight - 180f
+            jetpacFuelX = (100..screenWidth.toInt()-100).random().toFloat(); jetpacFuelY = 0f
+            jetpacEnemies.clear(); jetpacEnemyVels.clear()
+            jetpacBullets.clear(); jetpacBulletVels.clear()
+            jetpacGems.clear(); jetpacGemTypes.clear()
+            gemDrawables.clear()
+            listOf("layer_blue_gem", "layer_green_gem", "layer_purple_gem").forEach {
+                val id = resources.getIdentifier(it, "drawable", packageName)
+                if (id != 0) gemDrawables.add(id)
+            }
+            for (i in 0..4) {
+                jetpacEnemies.add(PointF((0..screenWidth).random().toFloat(), (0..screenHeight/2).random().toFloat()))
+                jetpacEnemyVels.add(PointF(if (Random().nextBoolean()) 5f else -5f, if (Random().nextBoolean()) 5f else -5f))
+            }
+            mainLayout.post {
+                if (screenWidth == 0) { screenWidth = mainLayout.width; screenHeight = mainLayout.height; jetpacRocketY = screenHeight - 180f }
+                setupNavigationDrawer()
+                jetpacView = JetpacView(this@MainActivity).apply { layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
+                mainLayout.addView(jetpacView); bottomBar.visibility = View.GONE; btnHamburger.visibility = View.GONE
+                startGameLoop()
+            }
+        }
+    }
+
+    private inner class JetpacView(context: Context) : View(context) {
+        private val p = Paint().apply { isAntiAlias = true }
+        private val astLeft = context.getDrawable(R.drawable.layer_astronaut_left)
+        private val astRight = context.getDrawable(R.drawable.layer_astronaut_right)
+        private val astJet = context.getDrawable(R.drawable.layer_jetpack_astronaut)
+        private val alienImg = context.getDrawable(R.drawable.layer_green_alien)
+        private val rocketImg = context.getDrawable(R.drawable.layer_rocket)
+
+        override fun onDraw(canvas: Canvas) {
+            if (currentGame != "Jetpack") return
+            canvas.drawColor(Color.BLACK)
+            p.color = Color.GREEN; jetpacPlatforms.forEach { canvas.drawRect(it, p) }
+            
+            // Usa astJet quando scende (velY > 0) come da richiesta
+            val playerImg = if (jetpacVelY > 0) astJet else (if (jetpacPlayerFacingRight) astRight else astLeft)
+            playerImg?.setBounds(jetpacPlayerX.toInt(), jetpacPlayerY.toInt(), (jetpacPlayerX + 60).toInt(), (jetpacPlayerY + 90).toInt())
+            playerImg?.draw(canvas)
+
+            rocketImg?.setBounds((screenWidth * 0.8f).toInt(), jetpacRocketY.toInt(), (screenWidth * 0.8f + 80).toInt(), (jetpacRocketY + 150f).toInt())
+            rocketImg?.draw(canvas)
+
+            p.color = Color.MAGENTA; canvas.drawRect(jetpacFuelX, jetpacFuelY, jetpacFuelX + 40, jetpacFuelY + 40, p)
+            
+            jetpacEnemies.forEach { e ->
+                alienImg?.setBounds((e.x - 30).toInt(), (e.y - 30).toInt(), (e.x + 30).toInt(), (e.y + 30).toInt())
+                alienImg?.draw(canvas)
+            }
+
+            jetpacGems.forEachIndexed { i, g ->
+                val gId = jetpacGemTypes[i]
+                val d = context.getDrawable(gId)
+                d?.setBounds((g.x - 20).toInt(), (g.y - 20).toInt(), (g.x + 20).toInt(), (g.y + 20).toInt())
+                d?.draw(canvas)
+            }
+
+            p.color = Color.WHITE; jetpacBullets.forEach { canvas.drawCircle(it.x, it.y, 5f, p) }
+            p.textSize = 40f; canvas.drawText("Fuel: $jetpacRocketFuel / 5", 50f, 50f, p)
+        }
+    }
+
+    private fun updateJetpac() {
+        if (screenWidth == 0) return
+        
+        if (isRocketLaunching) {
+            jetpacRocketY -= 15f
+            if (jetpacRocketY < -200) {
+                currentGame = null
+                runOnUiThread { AlertDialog.Builder(this).setTitle("Vittoria!").setMessage("Missione Compiuta!").setPositiveButton("OK") { _, _ -> returnToMainMenu() }.show() }
+            }
+            runOnUiThread { jetpacView?.invalidate() }
+            return
+        }
+
+        jetpacVelY += jetpacGravity; jetpacPlayerY += jetpacVelY
+        if (jetpacPlayerY > screenHeight - 90) { jetpacPlayerY = screenHeight - 90f; jetpacVelY = 0f }
+        jetpacPlatforms.forEach { if (jetpacVelY > 0 && jetpacPlayerY + 90 >= it.top && jetpacPlayerY + 90 <= it.bottom && jetpacPlayerX + 60 > it.left && jetpacPlayerX < it.right) { jetpacPlayerY = it.top - 90; jetpacVelY = 0f } }
+        
+        jetpacFuelY += 2f
+        if (jetpacFuelY > screenHeight - 40) jetpacFuelY = screenHeight - 40f
+        jetpacPlatforms.forEach { if (jetpacFuelY + 40 >= it.top && jetpacFuelY + 40 <= it.bottom && jetpacFuelX + 40 > it.left && jetpacFuelX < it.right) jetpacFuelY = it.top - 40 }
+
+        if (abs(jetpacPlayerX - jetpacFuelX) < 60 && abs(jetpacPlayerY - jetpacFuelY) < 90) {
+            jetpacFuelX = (100..screenWidth.toInt()-100).random().toFloat(); jetpacFuelY = 0f; jetpacRocketFuel++
+            if (jetpacRocketFuel >= 5) {
+                isRocketLaunching = true
+                soundPool.play(soundLaunch, 1f, 1f, 0, 0, 1f)
+            }
+        }
+
+        if (Random().nextInt(100) < 2 && jetpacGems.size < 3) {
+            jetpacGems.add(PointF((100..screenWidth.toInt()-100).random().toFloat(), 0f))
+            jetpacGemTypes.add(gemDrawables.random())
+        }
+        val gemIt = jetpacGems.iterator(); val typeIt = jetpacGemTypes.iterator()
+        while (gemIt.hasNext()) {
+            val g = gemIt.next(); typeIt.next(); g.y += 3f
+            if (g.y > screenHeight) { gemIt.remove(); typeIt.remove(); continue }
+            if (abs(jetpacPlayerX + 30 - g.x) < 50 && abs(jetpacPlayerY + 45 - g.y) < 60) { gemIt.remove(); typeIt.remove() }
+        }
+
+        val bulIt = jetpacBullets.iterator(); val velIt = jetpacBulletVels.iterator()
+        while (bulIt.hasNext()) {
+            val b = bulIt.next(); val v = velIt.next()
+            b.x += v.x; b.y += v.y
+            if (b.x < 0 || b.x > screenWidth) { bulIt.remove(); velIt.remove(); continue }
+            val enIt = jetpacEnemies.iterator(); val evIt = jetpacEnemyVels.iterator()
+            var hit = false
+            while (enIt.hasNext()) {
+                val e = enIt.next(); evIt.next()
+                if (abs(b.x - e.x) < 40 && abs(b.y - e.y) < 40) {
+                    enIt.remove(); evIt.remove(); hit = true; break
+                }
+            }
+            if (hit) { bulIt.remove(); velIt.remove() }
+        }
+
+        for (i in jetpacEnemies.indices) {
+            val e = jetpacEnemies[i]; val v = jetpacEnemyVels[i]
+            e.x += v.x; e.y += v.y
+            if (e.x < 0 || e.x > screenWidth) v.x *= -1; if (e.y < 0 || e.y > screenHeight) v.y *= -1
+            if (abs(jetpacPlayerX + 30 - e.x) < 45 && abs(jetpacPlayerY + 45 - e.y) < 55) {
+                currentGame = null; runOnUiThread { AlertDialog.Builder(this).setTitle("Game Over").setMessage("Colpito da un alieno!").setPositiveButton("OK") { _, _ -> returnToMainMenu() }.show() }
+            }
+        }
+        runOnUiThread { jetpacView?.invalidate() }
+    }
+
     @SuppressLint("MissingPermission")
     private inner class AcceptThread : Thread() {
         private val mmServerSocket: BluetoothServerSocket? by lazy(LazyThreadSafetyMode.NONE) {
@@ -663,7 +889,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         startGameLoop() } }
 
     private fun updatePongScoreUI() { /* Implementation if needed */ }
-    private fun showGameRequestDialog(game: String) { runOnUiThread { AlertDialog.Builder(this).setTitle("Richiesta Gioco").setMessage("Vuoi giocare a $game?").setPositiveButton("Sì") { _, _ -> broadcast("START_GAME:$game;"); when (game) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true) } }.setNegativeButton("No", null).show() } }
+    private fun showGameRequestDialog(game: String) { runOnUiThread { AlertDialog.Builder(this).setTitle("Richiesta Gioco").setMessage("Vuoi giocare a $game?").setPositiveButton("Sì") { _, _ -> broadcast("START_GAME:$game;"); when (game) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true); "Jetpack" -> startJetpacGame() } }.setNegativeButton("No", null).show() } }
 
     private fun createDot(x: Float, y: Float, color: Int) {
         val dot = View(this).apply { layoutParams = ViewGroup.LayoutParams(20, 20); val drawable = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }; background = drawable; this.x = x - 10; this.y = y - 10 }
