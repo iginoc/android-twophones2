@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var chessBoard = Array(8) { arrayOfNulls<String>(8) }; var currentTurnColor: String = "WHITE"
     private var selectedRow: Int = -1; var selectedCol: Int = -1; var chessCursorRow: Int = 0; var chessCursorCol: Int = 0
     private var chessStatusTextView: TextView? = null; val whiteCaptured = mutableListOf<String>(); val blackCaptured = mutableListOf<String>()
-    private var isChessGameOver = false; var serverWasWhiteLastTime = false; var chessDifficulty = 1
+    private var isChessGameOver = false; var serverWasWhiteLastTime = false; var chessDifficulty = 1; private var isChessSameScreen = false
     private val chessMoves = mutableListOf<String>()
     private var chessCursorOnLeft = false
     private var selectionButtonIndex = 0; var isSelectionActive = true; var isChessReplaying = false
@@ -229,11 +229,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { if (chessCursorCol < 7) chessCursorCol++; chessView?.invalidate(); return true }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    if (isChessGameOver || isChessReplaying || playerColor != currentTurnColor || animProgress < 1f) return true
+                    if (isChessGameOver || isChessReplaying || (!isChessSameScreen && playerColor != currentTurnColor) || animProgress < 1f) return true
                     val ar = if (playerColor == "BLACK") 7 - chessCursorRow else chessCursorRow
                     val ac = if (playerColor == "BLACK") 7 - chessCursorCol else chessCursorCol
-                    if (selectedRow == -1) { val p = chessBoard[ar][ac]; if (p != null && p.startsWith(if (playerColor == "WHITE") "W" else "B")) { selectedRow = ar; selectedCol = ac } }
-                    else { if (isValidChessMove(selectedRow, selectedCol, ar, ac, chessBoard)) { if (!isSinglePlayer) broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$ar,$ac;"); moveChessPiece(selectedRow, selectedCol, ar, ac, animate = true) }; selectedRow = -1; selectedCol = -1 }
+                    if (selectedRow == -1) { 
+                        val p = chessBoard[ar][ac]
+                        val isMyTurnColor = if (isChessSameScreen) p?.startsWith(if (currentTurnColor == "WHITE") "W" else "B") == true else p?.startsWith(if (playerColor == "WHITE") "W" else "B") == true
+                        if (p != null && isMyTurnColor) { selectedRow = ar; selectedCol = ac } 
+                    }
+                    else { if (isValidChessMove(selectedRow, selectedCol, ar, ac, chessBoard)) { if (!isSinglePlayer && !isChessSameScreen) broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$ar,$ac;"); moveChessPiece(selectedRow, selectedCol, ar, ac, animate = true) }; selectedRow = -1; selectedCol = -1 }
                     chessView?.invalidate(); return true
                 }
             }
@@ -275,7 +279,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun returnToMainMenu() { 
         runOnUiThread { 
-            currentGame = null; clearAllGameViews(); setupNavigationDrawer()
+            currentGame = null; isChessSameScreen = false; clearAllGameViews(); setupNavigationDrawer()
             val isTV = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             btnHamburger.visibility = if (isTV) View.GONE else View.VISIBLE
             btnHamburger.isFocusable = !isTV; btnHamburger.isFocusableInTouchMode = !isTV
@@ -315,11 +319,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         } else {
             val gc = menu.addSubMenu("Collegamento")
-            gc.add("Giocatore Singolo").setOnMenuItemClickListener { isSinglePlayer = true; isServer = true; playerColor = "WHITE"; drawerLayout.closeDrawers(); updateUIForRole(); true }
+
             gc.add("2 Giocatori (Bluetooth)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = false; drawerLayout.closeDrawers(); setupBluetooth(); updateUIForRole(); true }
             gc.add("2 Giocatori (LAN)").setOnMenuItemClickListener { isSinglePlayer = false; isWifiMode = true; drawerLayout.closeDrawers(); if (wifiServerThread == null) { wifiServerThread = WifiServerThread(); wifiServerThread?.start() }; startLanDiscovery(); updateUIForRole(); true }
             val gg = menu.addSubMenu("Giochi")
-            listOf("Pallina", "Snake", "Navi", "Pong", "Scacchi", "Jetpack").forEach { name -> gg.add(name).setOnMenuItemClickListener { drawerLayout.closeDrawers(); if (isSinglePlayer) { when (name) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Scacchi" -> startChessGame(true); "Jetpack" -> startJetpacGame() } } else broadcast("GAME_REQ:$name;"); true } }
+            listOf("Pallina", "Snake", "Navi", "Pong", "Jetpack", "Scacchi").forEach { name -> gg.add(name).setOnMenuItemClickListener { drawerLayout.closeDrawers(); if (isSinglePlayer) { when (name) { "Pallina" -> startRedBallGame(); "Snake" -> startSnakeGame(); "Navi" -> startNaviGame(); "Pong" -> startPongGame(); "Jetpack" -> startJetpacGame(); "Scacchi" -> startChessGame(true) } } else broadcast("GAME_REQ:$name;"); true } }
+            val sg = menu.addSubMenu("Scacchi")
+            sg.add("Giocatore Singolo").setOnMenuItemClickListener { isSinglePlayer = true; isServer = true; isChessSameScreen = false; playerColor = "WHITE"; drawerLayout.closeDrawers(); startChessGame(true); updateUIForRole(); true }
+            sg.add("2 Giocatori (Stesso Schermo)").setOnMenuItemClickListener { isSinglePlayer = false; isServer = true; isChessSameScreen = true; playerColor = "WHITE"; drawerLayout.closeDrawers(); startChessGame(true); updateUIForRole(); true }
         }
         menu.add("Esci").setOnMenuItemClickListener { finishAndRemoveTask(); exitProcess(0) }
     }
@@ -527,14 +534,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun handleChessTouch(event: MotionEvent) {
-        if (isChessGameOver || isChessReplaying || playerColor != currentTurnColor || animProgress < 1f) return
+        if (isChessGameOver || isChessReplaying || (!isChessSameScreen && playerColor != currentTurnColor) || animProgress < 1f) return
         val w = chessView?.width?.toFloat() ?: 0f; val h = chessView?.height?.toFloat() ?: 0f; val bs = if (w < h) w else h; val cs = bs / 8; val ox = (w - bs) / 2; val oy = (h - bs) / 2
         val col = ((event.x - ox) / cs).toInt(); val row = ((event.y - oy) / cs).toInt(); val actualRow = if (playerColor == "BLACK") 7 - row else row; val actualCol = if (playerColor == "BLACK") 7 - col else col
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 if (col in 0..7 && row in 0..7) {
                     val p = chessBoard[actualRow][actualCol]
-                    if (p != null && p.startsWith(if (playerColor == "WHITE") "W" else "B")) {
+                    val isMyTurnColor = if (isChessSameScreen) p?.startsWith(if (currentTurnColor == "WHITE") "W" else "B") == true else p?.startsWith(if (playerColor == "WHITE") "W" else "B") == true
+                    if (p != null && isMyTurnColor) {
                         selectedRow = actualRow; selectedCol = actualCol; isDragging = true; dragX = event.x; dragY = event.y
                     } else { selectedRow = -1; selectedCol = -1; isDragging = false }
                 } else { selectedRow = -1; selectedCol = -1; isDragging = false }
@@ -546,7 +554,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     isDragging = false
                     if (event.action == MotionEvent.ACTION_UP && col in 0..7 && row in 0..7 && (actualRow != selectedRow || actualCol != selectedCol)) {
                         if (isValidChessMove(selectedRow, selectedCol, actualRow, actualCol, chessBoard)) {
-                            broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$actualRow,$actualCol;")
+                            if (!isChessSameScreen) broadcast("CHESS_MOVE:$selectedRow,$selectedCol,$actualRow,$actualCol;")
                             moveChessPiece(selectedRow, selectedCol, actualRow, actualCol, animate = false)
                         }
                     }
@@ -558,7 +566,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun updateChessStatus() {
         val sv = chessStatusTextView ?: return
-        runOnUiThread { try { if (currentGame != "Scacchi") return@runOnUiThread; val isCheck = isKingInCheck(currentTurnColor, chessBoard); val hasMoves = getAllLegalMoves(currentTurnColor, chessBoard).isNotEmpty(); val isMate = isCheck && !hasMoves; val isStalemate = !isCheck && !hasMoves; val isIM = checkInsufficientMaterial(); val isDraw = isStalemate || isIM; if (isMate || isDraw) isChessGameOver = true; sv.text = when { isMate -> "SCACCO MATTO!\n${if (currentTurnColor == playerColor) "Hai Perso!" else "Hai Vinto!"}"; isStalemate -> "STALLO!\nLa partita è PATTA"; isIM -> "PATTA!\nMateriale insufficiente"; isCheck -> "SCACCO! " + (if (currentTurnColor == playerColor) "Tocca a te" else if (isSinglePlayer) "Tocca all'IA" else "Tocca all'avversario"); playerColor == currentTurnColor -> "Tocca a te"; else -> if (isSinglePlayer) "Tocca all'IA" else "Tocca all'avversario" }; val lp = sv.layoutParams as? ConstraintLayout.LayoutParams; if (lp != null && screenWidth > 0 && screenHeight > 0) { if (screenWidth > screenHeight) { val bs = screenHeight.toFloat(); val ox = (screenWidth - bs) / 2; lp.width = if (ox > 0) ox.toInt() else 200; lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID; lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID; lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID; lp.endToEnd = -1; lp.topMargin = 0; lp.bottomMargin = 200 } else { lp.width = ConstraintLayout.LayoutParams.MATCH_PARENT; lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID; lp.bottomToBottom = -1; lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID; lp.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID; lp.topMargin = 20; lp.bottomMargin = 0 }; sv.layoutParams = lp }; sv.setTextColor(if (isMate || isCheck || isDraw) Color.RED else Color.WHITE); if (isMate || isCheck || isDraw) { sv.textSize = 28f; sv.setTypeface(null, Typeface.BOLD) } else { sv.textSize = 20f; sv.setTypeface(null, Typeface.NORMAL) } } catch (e: Exception) {} }
+        runOnUiThread { try { if (currentGame != "Scacchi") return@runOnUiThread; val isCheck = isKingInCheck(currentTurnColor, chessBoard); val hasMoves = getAllLegalMoves(currentTurnColor, chessBoard).isNotEmpty(); val isMate = isCheck && !hasMoves; val isStalemate = !isCheck && !hasMoves; val isIM = checkInsufficientMaterial(); val isDraw = isStalemate || isIM; if (isMate || isDraw) isChessGameOver = true; sv.text = when { isMate -> "SCACCO MATTO!\n" + if (isChessSameScreen) (if (currentTurnColor == "WHITE") "Vince il Nero!" else "Vince il Bianco!") else (if (currentTurnColor == playerColor) "Hai Perso!" else "Hai Vinto!"); isStalemate -> "STALLO!\nLa partita è PATTA"; isIM -> "PATTA!\nMateriale insufficiente"; isChessSameScreen -> { val turn = if (currentTurnColor == "WHITE") "Tocca al Bianco" else "Tocca al Nero"; if (isCheck) "SCACCO! $turn" else turn }; isCheck -> "SCACCO! " + (if (currentTurnColor == playerColor) "Tocca a te" else if (isSinglePlayer) "Tocca all'IA" else "Tocca all'avversario"); playerColor == currentTurnColor -> "Tocca a te"; else -> if (isSinglePlayer) "Tocca all'IA" else "Tocca all'avversario" }; val lp = sv.layoutParams as? ConstraintLayout.LayoutParams; if (lp != null && screenWidth > 0 && screenHeight > 0) { if (screenWidth > screenHeight) { val bs = screenHeight.toFloat(); val ox = (screenWidth - bs) / 2; lp.width = if (ox > 0) ox.toInt() else 200; lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID; lp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID; lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID; lp.endToEnd = -1; lp.topMargin = 0; lp.bottomMargin = 200 } else { lp.width = ConstraintLayout.LayoutParams.MATCH_PARENT; lp.topToTop = ConstraintLayout.LayoutParams.PARENT_ID; lp.bottomToBottom = -1; lp.startToStart = ConstraintLayout.LayoutParams.PARENT_ID; lp.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID; lp.topMargin = 20; lp.bottomMargin = 0 }; sv.layoutParams = lp }; sv.setTextColor(if (isMate || isCheck || isDraw) Color.RED else Color.WHITE); if (isMate || isCheck || isDraw) { sv.textSize = 28f; sv.setTypeface(null, Typeface.BOLD) } else { sv.textSize = 20f; sv.setTypeface(null, Typeface.NORMAL) } } catch (e: Exception) {} }
     }
 
     private fun checkInsufficientMaterial(): Boolean { val ps = mutableListOf<String>(); for (r in 0..7) for (c in 0..7) chessBoard[r][c]?.let { ps.add(it) }; if (ps.size <= 2) return true; if (ps.size == 3) { val o = ps.find { !it.endsWith("KING") }; if (o?.endsWith("KNIGHT") == true || o?.endsWith("BISHOP") == true) return true }; return false }
@@ -634,7 +642,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 saveChessGameToDownloads()
             }
             "RICOMINCIA" -> {
-                if (isSinglePlayer) startChessGame(true)
+                if (isSinglePlayer || isChessSameScreen) startChessGame(true)
                 else {
                     broadcast("START_GAME:Scacchi;")
                     startChessGame(true)
@@ -705,7 +713,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         proceedWithStartChessGame()
                     }.show()
             } else {
-                if (isInitiator) {
+                if (isInitiator && !isChessSameScreen) {
                     if (java.util.Random().nextBoolean()) {
                         playerColor = "WHITE"
                         serverWasWhiteLastTime = true
@@ -715,6 +723,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         serverWasWhiteLastTime = false
                         broadcast("CHESS_COLOR:WHITE;")
                     }
+                } else if (isChessSameScreen) {
+                    playerColor = "WHITE"
                 }
                 proceedWithStartChessGame()
             }
